@@ -119,6 +119,11 @@ public class DashService extends Service {
     @Override public void onDestroy() {
         try { Encoder e = enc; if (e != null && e.current() != null) e.current().finish(); } catch (Exception ignored) {}
         RideLog.stop();
+
+        if (wake != null && wake.isHeld()) {
+            wake.release();
+        }
+
         super.onDestroy();
     }
 
