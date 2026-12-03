@@ -154,7 +154,6 @@ public class DashService extends Service {
         if (!Shizuku.pingBinder()) { fail("Shizuku isn't running: open Shizuku and tap Start"); return START_NOT_STICKY; }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { fail("Allow Dash Nav in Shizuku first"); return START_NOT_STICKY; }
 
-        // Configure virtual display scale before creating the hidden screen
         float scale = (latencyMode == 2) ? 0.75f : 1.0f;
         vw = Math.round(BASE_VW * scale);
         vh = Math.round(BASE_VH * scale);
@@ -453,7 +452,7 @@ public class DashService extends Service {
     }
 
     // ================================ joystick ================================
-    static final String[] MENU = {"Play / pause", "Next track", "Previous track", "Phone screen on / off", "Map: Quality / Latency", "Close"};
+    static final String[] MENU = {"Play / pause", "Next track", "Previous track", "Phone screen on / off", "Close"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
     private volatile String badge = "";
@@ -485,6 +484,7 @@ public class DashService extends Service {
         lastJoystick = joyName(code) + " · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         RideLog.add(String.format(Locale.US, "joystick: 0x%02X %s · menu %s · call %d", code, joyName(code), menuOpen ? "open" : "closed", callPhase));
         IDashHelper hp = helper; if (hp == null) return;
+        
         if (code == 0x05 || code == 0x12) {
             RideLog.add("joystick: exit navigation requested");
             new Thread(() -> {
@@ -493,6 +493,13 @@ public class DashService extends Service {
             }, "dash-exit").start();
             return;
         }
+
+        // INSTANT LATENCY TOGGLE: Press UP on the joystick (when not in a call)
+        if (callPhase == 0 && code == UP) {
+            applyLatencyMode((latencyMode + 1) % 3, true);
+            return;
+        }
+
         if (ghost(code)) return;
         long now = SystemClock.elapsedRealtime();
         try {
@@ -521,7 +528,6 @@ public class DashService extends Service {
                 case 1: if (hp != null) hp.mediaAction(1); badge("Next track"); break;
                 case 2: if (hp != null) hp.mediaAction(2); badge("Previous track"); break;
                 case 3: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                case 4: applyLatencyMode((latencyMode + 1) % 3, true); break;
                 default: break;
             }
         } catch (RemoteException ignored) {}
@@ -614,7 +620,7 @@ public class DashService extends Service {
                 + " · dialer notification name: " + (b.getString("caller", "").isEmpty() ? "none" : looksLikeNumber(b.getString("caller", "")) ? "a number" : "yes")
                 + " · number from telephony: " + (b.getString("number", "").isEmpty() ? "none" : "yes")
                 + " · contacts permission: " + (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
-                + " · shown: " + (caller.isEmpty() ? "Unknown caller" : looksLikeNumber(caller) ? "a number" : "a name"));
+                + " · shown: " + (caller.isEmpty() ? "Unknown caller" : looksLikeNumber(caller) ? "a name" : "a name"));
         callPhase = phase;
         if (changed) updatePhoneScreen();
     }
