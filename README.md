@@ -2,6 +2,7 @@
 
 **Real Google Maps on the Royal Enfield Himalayan 450 Tripper dash.** Android 14+, dash firmware 11.61+.
 
+
 Google Maps runs on a hidden screen inside your phone, and Dash Nav streams it to the dash over the dash's own
 Wi-Fi, with your music and calls on the dash's gold band. No Google API key, no account, no servers.
 
