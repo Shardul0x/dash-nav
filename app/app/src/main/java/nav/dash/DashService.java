@@ -73,23 +73,31 @@ public class DashService extends Service {
     static volatile String notifTitle = "", notifText = "";
     static volatile long notifTime = 0;
     static volatile boolean msgPopups = true;
-    private String lastNotifSig = ""; private long lastNotifAt;
-    private final BroadcastReceiver notifReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (!msgPopups) return;
-            if (intent.getBooleanExtra("ongoing", false)) return;           // downloads, music, nav, timers
-            String pkg = intent.getStringExtra("pkg");
-            if (pkg != null && (pkg.equals(context.getPackageName()) || pkg.equals(MAPS) || pkg.startsWith("com.android.systemui"))) return;
-            String ti = clip(intent.getStringExtra("title"), 40);
-            String t = clip(intent.getStringExtra("text"), 120);
-            if (ti.isEmpty() && t.isEmpty()) return;
-            long now = SystemClock.elapsedRealtime();
-            String sig = ti + "|" + t;
-            if (sig.equals(lastNotifSig) && now - lastNotifAt < 30_000) return;   // duplicate
-            lastNotifSig = sig; lastNotifAt = now;
-            notifTitle = ti; notifText = t; notifTime = now;
-        }
-    };
+
+    // Messages come from the Shizuku helper's `dumpsys notification` (same path as Maps and calls):
+    // no notification-access permission. Anything already in the tray at start is not announced.
+    private volatile java.util.HashSet<String> seenMsgs = null;
+    private synchronized void messages(Bundle b) {
+        java.util.ArrayList<String> now = b.getStringArrayList("msgs");
+        if (now == null) now = new java.util.ArrayList<>();
+        java.util.HashSet<String> cur = new java.util.HashSet<>(now);
+        java.util.HashSet<String> prev = seenMsgs;
+        seenMsgs = cur;                      // also drops dismissed messages, so a repeat later shows again
+        if (prev == null) return;            // first feed: baseline only
+        String fresh = null;
+        for (String m : now) if (!prev.contains(m)) fresh = m;   // newest unseen wins
+        if (fresh == null) return;
+        String[] p = fresh.split("\u0001", 3);
+        if (p.length == 3) onMessage(p[1], p[2]);
+    }
+
+    private void onMessage(String title, String text) {
+        if (!msgPopups) return;
+        String ti = clip(title, 40), t = clip(text, 120);
+        if (ti.isEmpty() && t.isEmpty()) return;
+        notifTitle = ti; notifText = t; notifTime = SystemClock.elapsedRealtime();
+        RideLog.add("message popup");        // no sender or text in the log
+    }
 
     private static String clip(String s, int max) {
         if (s == null) return "";
@@ -192,11 +200,7 @@ public class DashService extends Service {
         watchPowerButton();
         startGps();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(notifReceiver, new IntentFilter("dashnav.NEW_NOTIF"), Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(notifReceiver, new IntentFilter("dashnav.NEW_NOTIF"));
-        }
+        seenMsgs = null;
 
         return START_NOT_STICKY;
     }
@@ -658,7 +662,7 @@ public class DashService extends Service {
         if (fake || (mapsOnDash && nav.active() && frame != null)) {
             if (frame != null) c.drawBitmap(frame, cropRect, dst, filter);   // Google Maps layer, aspect untouched
             else c.drawColor(0xFF39424A);
-            drawTurnCircle(c, nv);
+            if (!settings.dashTurnCircle()) drawTurnCircle(c, nv);   // dash draws its own circle when that setting is on
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
             drawPopup(c);
         } else {
@@ -780,6 +784,7 @@ public class DashService extends Service {
             } else if (nav) navLostAt = 0;
         }
         call(b);
+        messages(b);
         String pkg = b.getString("mediaPkg");
         music = pkg == null ? null : new DashProtocol.Media(b.getString("song", ""), b.getString("album", ""), b.getString("artist", ""), b.getBoolean("playing"));
         pushBand();
@@ -948,7 +953,6 @@ public class DashService extends Service {
         if (screenOff != null) { try { unregisterReceiver(screenOff); } catch (Exception ignored) {} screenOff = null; }
         if (phoneDisplay != null) { getSystemService(DisplayManager.class).unregisterDisplayListener(phoneDisplay); phoneDisplay = null; }
         if (gps != null) { try { getSystemService(android.location.LocationManager.class).removeUpdates(gps); } catch (Exception ignored) {} gps = null; }
-        try { unregisterReceiver(notifReceiver); } catch (Exception ignored) {}
         try { if (helper != null) helper.release(); } catch (Exception ignored) {}
         try { Shizuku.unbindUserService(args, conn, true); } catch (Exception ignored) {}
         if (wake != null && wake.isHeld()) wake.release();
