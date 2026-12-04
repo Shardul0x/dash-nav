@@ -239,7 +239,16 @@ public class MainActivity extends Activity {
                 ? DashService.status + (DashService.linkStatus.isEmpty() ? "" : "\n" + DashService.linkStatus) + (DashService.detail.isEmpty() ? "" : "\n" + DashService.detail) : "");
         joy.setText(DashService.lastJoystick.isEmpty() ? "Last joystick press: none yet (press one while the dash shows Dash Nav)" : "Last joystick press: " + DashService.lastJoystick);
         File snap = new File(getExternalFilesDir(null), "snap.png");
-        if (on && snap.exists()) { preview.setVisibility(View.VISIBLE); preview.setImageBitmap(Wallpaper.preview(BitmapFactory.decodeFile(snap.getPath()), "")); }
+        if (on && snap.exists()) {
+            // the band is drawn by the dash from the route card: show the same street / arrival time / km here
+            NavState.Nav nv = NavState.current;
+            String hh = nv.active() ? NavText.hhmm(nv.arrive) : null;
+            String eta = !nv.active() ? null : hh != null ? hh.substring(0, 2) + ":" + hh.substring(2) : new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(new java.util.Date());
+            String km = nv.active() && nv.leftM >= 0 ? String.format(java.util.Locale.US, "%.1f km", nv.leftM / 1000.0) : null;
+            String ttl = !nv.active() ? null : !nv.street.isEmpty() ? nv.street : NavText.clean(nv.instruction);
+            preview.setVisibility(View.VISIBLE);
+            preview.setImageBitmap(Wallpaper.preview(BitmapFactory.decodeFile(snap.getPath()), "", ttl, eta, km));
+        }
         else preview.setVisibility(View.GONE);
         probeState.setText(DashService.probeStatus);
         ObdLink o = DashService.obdNow;
