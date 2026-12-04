@@ -74,10 +74,11 @@ public class DashService extends Service {
     static volatile long notifTime = 0;
     private final BroadcastReceiver notifReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            notifTitle = intent.getStringExtra("title");
+            String ti = intent.getStringExtra("title");
             String t = intent.getStringExtra("text");
-            if (t != null && t.length() > 60) t = t.substring(0, 57) + "..."; 
-            notifText = t;
+            if (t != null && t.length() > 60) t = t.substring(0, 57) + "...";
+            notifTitle = ti == null ? "" : ti;
+            notifText = t == null ? "" : t;
             notifTime = SystemClock.elapsedRealtime();
         }
     };
@@ -152,7 +153,7 @@ public class DashService extends Service {
         dest = intent == null ? null : intent.getStringExtra("dest");
         if (dest != null && dest.trim().isEmpty()) dest = null;
         seconds = intent == null ? 0 : intent.getIntExtra("seconds", 0);
-        
+
         if (!Shizuku.pingBinder()) { fail("Shizuku isn't running: open Shizuku and tap Start"); return START_NOT_STICKY; }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { fail("Allow Dash Nav in Shizuku first"); return START_NOT_STICKY; }
 
@@ -164,10 +165,10 @@ public class DashService extends Service {
 
         running = true; active = true; panelOff = false; riderDark = false; mapsOnDash = false; fps = FPS_START;
         linkStatus = ""; detail = ""; set("Starting…");
-        
+
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "dashnav:ride");
         wake.acquire(12 * 60 * 60 * 1000L);
-        
+
         RideLog.start(this);
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
         Shizuku.bindUserService(args, conn);
@@ -235,7 +236,7 @@ public class DashService extends Service {
             Overlay overlay = new Overlay();
             frameFilter = new Paint();
             frameFilter.setFilterBitmap(latencyMode == 0);
-            Rect dst = new Rect(0, 0, OW, OH);
+            Rect dst = new Rect(0, 0, OW, OH); // Full canvas size for map
             Bitmap frame = null;
             while (running) {
                 long t0 = SystemClock.elapsedRealtime();
@@ -401,51 +402,46 @@ public class DashService extends Service {
         f.etaHHMM = NavText.hhmm(n.arrive);
         if (f.etaHHMM == null) f.etaHHMM = new SimpleDateFormat("HHmm", Locale.US).format(new Date());
         f.glyph = NavState.dashGlyph(n.kind);
-        f.turnDist = n.turnMeters; f.turnUnit = DashProtocol.UNIT_METERS;
+        f.turnDist = round10(liveTurnMeters(n)); f.turnUnit = DashProtocol.UNIT_METERS;
         return f;
     }
 
-    // ---- Royal Enfield overlay (all allocated once) ----
-    private final Paint pBar = new Paint();
+    private Bitmap wallpaper; private long wallpaperStamp = -1;
+
+    // ================= Royal Enfield overlay (all allocated once) =================
     private final Paint pDisc = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pRing = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pArrowDim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pArrowFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pNotifBg = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pNotifT = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pNotifB = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path arrowR = new Path(), arrowL = new Path();
+    private final Paint pPopBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pPop = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrowR = new Path(), arrowL = new Path(), arrowS = new Path();
     private boolean paintsReady;
     private int cachedMeters = Integer.MIN_VALUE;
     private String cachedDist = "";
-    private Bitmap wallpaper; private long wallpaperStamp = -1;
 
-    static final float TURN_FULL_M = 400f; // arrow starts filling here
-    static final float TOP_BAR = 0.04f;    // fraction of OH; set 0 to remove
-    
-    // Turn circle geometry (fractions of canvas)
-    static final float C_R = 0.22f, C_X = 0.20f, C_Y = 0.40f;
+    static final float TURN_FULL_M = 400f;          // arrow starts filling here
+    static final float C_R = 0.26f, C_X = 0.19f;    // turn circle: bottom-left, fractions of canvas
+    static final long POPUP_MS = 8000;              // call-connected / message popup lifetime
 
     private void initPaints() {
         if (paintsReady) return;
-        pBar.setColor(0xFF080C10);
-        pDisc.setColor(0xE6080C10); pDisc.setStyle(Paint.Style.FILL);
-        pRing.setColor(0xFF3A464F); pRing.setStyle(Paint.Style.STROKE); pRing.setStrokeWidth(4f);
-        pArrowDim.setColor(0xFF3A464F); pArrowDim.setStyle(Paint.Style.FILL);
-        pArrowFill.setColor(0xFF00E5FF); pArrowFill.setStyle(Paint.Style.FILL);
-        pText.setColor(0xFFFFFFFF);
+        pDisc.setColor(0xCCF2F4F5); pDisc.setStyle(Paint.Style.FILL);
+        pRing.setColor(0xFF1B2329); pRing.setStyle(Paint.Style.STROKE); pRing.setStrokeWidth(3f);
+        pArrowDim.setColor(0xFFB4BEC4); pArrowDim.setStyle(Paint.Style.FILL);
+        pArrowFill.setColor(0xFF00B8D4); pArrowFill.setStyle(Paint.Style.FILL);
+        pText.setColor(0xFF10171C);
         pText.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         pText.setTextAlign(Paint.Align.CENTER);
-        
-        pNotifBg.setColor(0xEE0B1014);
-        pNotifT.setColor(0xFF3FB6A8); pNotifT.setTextSize(30);
-        pNotifB.setColor(0xFFFFFFFF); pNotifB.setTextSize(26);
+        pPopBg.setColor(0xF20B1014); pPopBg.setStyle(Paint.Style.FILL);
+        pPop.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
 
-        float r = OH * C_R, cx = OW * C_X, cy = OH * C_Y;
-        float s = r * 1.05f;
-        buildArrow(arrowR, cx - s / 2f, cy - s * 0.65f, s, false);
-        buildArrow(arrowL, cx - s / 2f, cy - s * 0.65f, s, true);
+        float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * 0.02f;
+        float s = r * 1.2f;
+        buildArrow(arrowR, cx - s / 2f, cy - s * 0.75f, s, false);
+        buildArrow(arrowL, cx - s / 2f, cy - s * 0.75f, s, true);
+        buildStraight(arrowS, cx - s / 2f, cy - s * 0.75f, s);
         paintsReady = true;
     }
 
@@ -461,26 +457,36 @@ public class DashService extends Service {
         out.close();
     }
 
-    private void drawRideOverlay(Canvas c, NavState.Nav nav) {
-        initPaints();
+    private static void buildStraight(Path out, float x, float y, float s) {
+        float[][] p = {{0.40f,1f},{0.40f,0.40f},{0.20f,0.40f},{0.50f,0.05f},{0.80f,0.40f},{0.60f,0.40f},{0.60f,1f}};
+        out.reset();
+        for (int i = 0; i < p.length; i++) {
+            float ax = x + p[i][0] * s, ay = y + p[i][1] * s;
+            if (i == 0) out.moveTo(ax, ay); else out.lineTo(ax, ay);
+        }
+        out.close();
+    }
 
-        if (TOP_BAR > 0f) c.drawRect(0, 0, OW, OH * TOP_BAR, pBar);
+    /** 10 m steps below 1 km, untouched above. */
+    static int round10(int m) { return m >= 1000 ? m : ((m + 5) / 10) * 10; }
 
-        final float r = OH * C_R, cx = OW * C_X, cy = OH * C_Y;
+    private void drawTurnCircle(Canvas c, NavState.Nav nav) {
+        final float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * 0.02f;
         c.drawCircle(cx, cy, r, pDisc);
         c.drawCircle(cx, cy, r, pRing);
 
         boolean arrive = "arrive".equals(nav.kind);
-        float prog = nav.turnMeters > 0
-                ? 1f - Math.max(0f, Math.min(1f, nav.turnMeters / TURN_FULL_M))
-                : (arrive ? 1f : 0f);
-        boolean left = nav.kind != null && nav.kind.toLowerCase(Locale.US).contains("left");
-        Path arrow = left ? arrowL : arrowR;
+        boolean hasDist = nav.turnMeters > 0;
+        int m = round10(liveTurnMeters(nav));     // GPS-interpolated distance to the turn
+        float prog = hasDist ? 1f - Math.max(0f, Math.min(1f, m / TURN_FULL_M)) : (arrive ? 1f : 0f);
+        String k = nav.kind == null ? "" : nav.kind;
+        Path arrow = (k.equals("straight") || k.equals("merge") || arrive) ? arrowS
+                : k.contains("left") ? arrowL : arrowR;
 
         c.drawPath(arrow, pArrowDim);
 
         if (prog > 0f) {
-            float s = r * 1.05f, ax = cx - s / 2f, ay = cy - s * 0.65f;
+            float s = r * 1.2f, ax = cx - s / 2f, ay = cy - s * 0.75f;
             int sc = c.save();
             try {
                 c.clipRect(ax, ay + s * (1f - prog), ax + s, ay + s);
@@ -490,34 +496,90 @@ public class DashService extends Service {
             }
         }
 
-        if (nav.turnMeters > 0) {
-            if (nav.turnMeters != cachedMeters) {
-                cachedMeters = nav.turnMeters;
-                cachedDist = nav.turnMeters >= 1000
-                        ? String.format(Locale.US, "%.1f km", nav.turnMeters / 1000f)
-                        : nav.turnMeters + " m";
+        if (hasDist) {
+            if (m != cachedMeters) {
+                cachedMeters = m;
+                cachedDist = m < 10 ? "Now" : m >= 1000
+                        ? String.format(Locale.US, "%.1f km", m / 1000f)
+                        : m + " m";
             }
-            pText.setTextSize(r * 0.30f);
-            c.drawText(cachedDist, cx, cy + r * 0.80f, pText);
+            pText.setTextSize(r * 0.28f);
+            c.drawText(cachedDist, cx, cy + r * 0.72f, pText);
+        }
+    }
+
+    private static String fit(String s, Paint p, float w) {
+        if (s == null) return "";
+        int n = p.breakText(s, true, w, null);
+        return n >= s.length() ? s : s.substring(0, Math.max(0, n - 1)) + "…";
+    }
+
+    /**
+     * Popup sits flush on top of the dash's gold band (the band itself is drawn by the dash,
+     * outside this video frame). Priority: ringing > call connected (8s) > message (8s).
+     * Ringing stays until answered/rejected: joystick select = answer, down = reject.
+     */
+    private void drawPopup(Canvas c) {
+        String label, line1, hintL = null, hintR = null;
+        int accent;
+        long nowR = SystemClock.elapsedRealtime();
+        int phase = callPhase;
+        if (phase == 1) {
+            label = "INCOMING CALL"; line1 = callerLabel();
+            hintL = "\u25B6 Answer"; hintR = "\u25BC Reject"; accent = 0xFF3FD07A;
+        } else if (phase == 2 && System.currentTimeMillis() - callStart < POPUP_MS) {
+            label = "CALL CONNECTED"; line1 = callerLabel() + " \u00B7 " + duration();
+            hintR = "\u25BC End call"; accent = 0xFF3FB6A8;
+        } else if (phase == 0 && notifTime > 0 && nowR - notifTime < POPUP_MS) {
+            label = notifTitle; line1 = notifText; accent = 0xFF3FB6A8;
+        } else return;
+
+        boolean hints = hintL != null || hintR != null;
+        float left = OW * C_X + OH * C_R + OW * 0.02f;
+        float right = OW - OW * 0.03f;
+        float pad = OW * 0.03f;
+        float h = OH * (hints ? 0.40f : 0.30f);
+        float top = OH - h;
+        float maxW = right - left - 2 * pad;
+
+        // Extends past the bottom edge so only the top corners look rounded, merging into the band
+        c.drawRoundRect(left, top, right, OH + 24, 18, 18, pPopBg);
+
+        pPop.setTextAlign(Paint.Align.LEFT);
+        pPop.setColor(accent);
+        pPop.setTextSize(OH * 0.06f);
+        c.drawText(fit(label, pPop, maxW), left + pad, top + h * (hints ? 0.22f : 0.28f), pPop);
+
+        pPop.setColor(0xFFFFFFFF);
+        pPop.setTextSize(OH * 0.095f);
+        c.drawText(fit(line1, pPop, maxW), left + pad, top + h * (hints ? 0.54f : 0.74f), pPop);
+
+        if (hints) {
+            pPop.setTextSize(OH * 0.07f);
+            float hy = top + h * 0.88f;
+            if (hintL != null) {
+                pPop.setColor(0xFF3FD07A); pPop.setTextAlign(Paint.Align.LEFT);
+                c.drawText(hintL, left + pad, hy, pPop);
+            }
+            if (hintR != null) {
+                pPop.setColor(0xFFFF6B6B); pPop.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(hintR, right - pad, hy, pPop);
+            }
+            pPop.setTextAlign(Paint.Align.LEFT);
         }
     }
 
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
+        initPaints();
         if (mapsOnDash && nav.active() && frame != null) {
-            c.drawBitmap(frame, cropRect, dst, filter);
-            drawRideOverlay(c, nav);
-
+            c.drawBitmap(frame, cropRect, dst, filter);   // Google Maps layer, aspect untouched
+            drawTurnCircle(c, nav);
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
-
-            if (SystemClock.elapsedRealtime() - notifTime < 8000) {
-                // Moved slightly right to clear the circular panel
-                c.drawRoundRect(200, OH - 150, OW - 20, OH - 45, 16, 16, pNotifBg);
-                c.drawText(notifTitle == null ? "" : notifTitle, 350, OH - 110, pNotifT);
-                c.drawText(notifText == null ? "" : notifText, 350, OH - 70, pNotifB);
-            }
+            drawPopup(c);
         } else {
             overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
+            drawPopup(c); // calls still show even when no navigation is running
         }
         overlay.drawUi(c, menuOpen ? MENU : null, menuSel, badgeText(), hintText());
     }
@@ -533,7 +595,7 @@ public class DashService extends Service {
 
     static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
-    
+
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
     private volatile String badge = "";
     private int lastDir = -1; private long lastDirAt;
@@ -547,11 +609,11 @@ public class DashService extends Service {
             case 0x05: return "DOWN";
             case 0x06: return "UP";
             case 0x12: return "CENTER (Select)";
-            case 0x07: return "DOWN (call)"; 
+            case 0x07: return "DOWN (call)";
             case 0x09: return "RIGHT (music: next)";
-            case 0x0A: return "LEFT (music: previous)"; 
-            case 0x13: return "RIGHT"; 
-            case 0x14: return "LEFT"; 
+            case 0x0A: return "LEFT (music: previous)";
+            case 0x13: return "RIGHT";
+            case 0x14: return "LEFT";
             case 0x15: return "DOWN (alt)";
             default: return String.format(Locale.US, "code 0x%02X", code);
         }
@@ -561,7 +623,7 @@ public class DashService extends Service {
         long now = SystemClock.elapsedRealtime();
         boolean isDir = code == RIGHT || code == LEFT || code == DOWN || code == 0x05 || code == 0x06;
         if (!isDir) return false;
-        if (lastDir != -1 && code != lastDir && now - lastDirAt < settings.ghostMs()) return true; 
+        if (lastDir != -1 && code != lastDir && now - lastDirAt < settings.ghostMs()) return true;
         lastDir = code; lastDirAt = now;
         return false;
     }
@@ -572,12 +634,12 @@ public class DashService extends Service {
         if (ghost(code)) return;
         long now = SystemClock.elapsedRealtime();
 
-        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP); 
-        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT); 
+        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP);
+        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT);
         boolean isClose = (code == LEFT || code == PREV);
 
         try {
-            if (callPhase == 1 && isSelect) { hp.key(79); badge("Answered"); }
+            if (callPhase == 1 && isSelect) { hp.key(79); badge("Answered"); }            // answer from popup
             else if (callPhase != 0 && (isDown || code == CALL_DOWN)) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
             else if (menuOpen) {
                 menuAt = now;
@@ -732,12 +794,31 @@ public class DashService extends Service {
 
     private android.location.LocationListener gps;
     private volatile long lastFix; private volatile int heading;
+    private volatile double travelled;                 // metres moved since start, from GPS
+    private android.location.Location prevLoc;
+
+    // Maps only publishes a rounded distance ("130 m") a few times per turn. Between updates we subtract
+    // the GPS distance travelled, and snap back to Maps' value whenever it publishes a new one.
+    private String liveKey = ""; private int liveBase; private double liveTravel0;
+    private synchronized int liveTurnMeters(NavState.Nav n) {
+        if (n.turnMeters <= 0) { liveKey = ""; return 0; }
+        String key = n.instruction + "|" + n.turnDist;
+        if (!key.equals(liveKey)) { liveKey = key; liveBase = n.turnMeters; liveTravel0 = travelled; }
+        if (SystemClock.elapsedRealtime() - lastFix > 5000) return n.turnMeters;   // no GPS: raw Maps value
+        return Math.max(0, (int) Math.round(liveBase - (travelled - liveTravel0)));
+    }
     private void startGps() {
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
         gps = loc -> {
             lastFix = SystemClock.elapsedRealtime();
             if (loc.hasBearing() && loc.hasSpeed() && loc.getSpeed() > 1.5f) heading = Math.round(loc.getBearing());
             speedKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0;
+            android.location.Location p = prevLoc; prevLoc = loc;
+            if (p != null && loc.getAccuracy() <= 30f && loc.hasSpeed() && loc.getSpeed() > 0.8f) {
+                float d = p.distanceTo(loc);
+                float dt = (loc.getElapsedRealtimeNanos() - p.getElapsedRealtimeNanos()) / 1e9f;
+                if (dt > 0 && d <= 70f * dt + 5f) travelled += d;   // ignore GPS jumps
+            }
         };
         try { getSystemService(android.location.LocationManager.class).requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000, 0, gps, Looper.getMainLooper()); }
         catch (Exception e) { Log.w(TAG, "gps", e); }
