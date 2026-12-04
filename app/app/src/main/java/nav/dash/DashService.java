@@ -452,8 +452,9 @@ public class DashService extends Service {
     }
 
     // ================================ joystick ================================
-    static final String[] MENU = {"Play / pause", "Next track", "Previous track", "Phone screen on / off", "Close"};
+    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
+    
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
     private volatile String badge = "";
     private int lastDir = -1; private long lastDirAt;
@@ -464,8 +465,15 @@ public class DashService extends Service {
 
     static String joyName(int code) {
         switch (code) {
-            case UP: return "UP"; case CALL_DOWN: return "DOWN (call)"; case NEXT: return "RIGHT (music: next)";
-            case PREV: return "LEFT (music: previous)"; case RIGHT: return "RIGHT"; case LEFT: return "LEFT"; case DOWN: return "DOWN";
+            case 0x05: return "DOWN";
+            case 0x06: return "UP";
+            case 0x12: return "CENTER (Select)";
+            case 0x07: return "DOWN (call)"; 
+            case 0x09: return "RIGHT (music: next)";
+            case 0x0A: return "LEFT (music: previous)"; 
+            case 0x13: return "RIGHT"; 
+            case 0x14: return "LEFT"; 
+            case 0x15: return "DOWN (alt)";
             case 0x22: return "compass opened";
             default: return String.format(Locale.US, "code 0x%02X", code);
         }
@@ -473,7 +481,7 @@ public class DashService extends Service {
 
     private boolean ghost(int code) {
         long now = SystemClock.elapsedRealtime();
-        boolean isDir = code == RIGHT || code == LEFT || code == DOWN;
+        boolean isDir = code == RIGHT || code == LEFT || code == DOWN || code == 0x05 || code == 0x06;
         if (!isDir) return false;
         if (lastDir != -1 && code != lastDir && now - lastDirAt < settings.ghostMs()) { Log.i(TAG, "joystick " + joyName(code) + " ignored (ghost)"); return true; }
         lastDir = code; lastDirAt = now;
@@ -485,34 +493,23 @@ public class DashService extends Service {
         RideLog.add(String.format(Locale.US, "joystick: 0x%02X %s · menu %s · call %d", code, joyName(code), menuOpen ? "open" : "closed", callPhase));
         IDashHelper hp = helper; if (hp == null) return;
         
-        if (code == 0x05 || code == 0x12) {
-            RideLog.add("joystick: exit navigation requested");
-            new Thread(() -> {
-                giveBack();
-                running = false;
-            }, "dash-exit").start();
-            return;
-        }
-
-        // INSTANT LATENCY TOGGLE: Press UP on the joystick (when not in a call)
-        if (callPhase == 0 && code == UP) {
-            applyLatencyMode((latencyMode + 1) % 3, true);
-            return;
-        }
-
         if (ghost(code)) return;
         long now = SystemClock.elapsedRealtime();
+
+        // Himalayan 450 universal button mapping
+        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP); // Allow Up/Down directionals
+        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT); // Center or Right to select
+        boolean isClose = (code == LEFT || code == PREV);
+
         try {
-            if (callPhase == 1 && code == UP) { hp.key(79); badge("Answered"); }
-            else if (callPhase != 0 && (code == CALL_DOWN || (callPhase == 1 && code == DOWN))) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
-            else if (code == NEXT) { hp.mediaAction(1); badge("Next track"); }
-            else if (code == PREV) { hp.mediaAction(2); badge("Previous track"); }
+            if (callPhase == 1 && isSelect) { hp.key(79); badge("Answered"); }
+            else if (callPhase != 0 && (isDown || code == CALL_DOWN)) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
             else if (menuOpen) {
                 menuAt = now;
-                if (code == DOWN) menuSel = (menuSel + 1) % MENU.length;
-                else if (code == RIGHT) menuAction(menuSel);
-                else if (code == LEFT) menuOpen = false;
-            } else if (code == DOWN) {
+                if (isDown) menuSel = (menuSel + 1) % MENU.length;
+                else if (isSelect) menuAction(menuSel);
+                else if (isClose) menuOpen = false;
+            } else if (isDown) {
                 if (now - lastDownAt < 2500) { menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
                 else { lastDownAt = now; hintUntil = now + 2500; }
             }
@@ -524,13 +521,22 @@ public class DashService extends Service {
         IDashHelper hp = helper; menuOpen = false;
         try {
             switch (i) {
-                case 0: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
-                case 1: if (hp != null) hp.mediaAction(1); badge("Next track"); break;
-                case 2: if (hp != null) hp.mediaAction(2); badge("Previous track"); break;
-                case 3: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                default: break;
+                case 0: 
+                    applyLatencyMode((latencyMode + 1) % 3, true); 
+                    break;
+                case 1: 
+                    riderDark = !panelOff; 
+                    updatePhoneScreen(); 
+                    badge(riderDark ? "Phone screen off" : "Phone screen on"); 
+                    break;
+                case 2: 
+                    giveBack();
+                    running = false;
+                    break;
+                case 3: 
+                    break;
             }
-        } catch (RemoteException ignored) {}
+        } catch (Exception ignored) {}
     }
 
     // ================================ live data (once a second) ================================
@@ -620,7 +626,7 @@ public class DashService extends Service {
                 + " · dialer notification name: " + (b.getString("caller", "").isEmpty() ? "none" : looksLikeNumber(b.getString("caller", "")) ? "a number" : "yes")
                 + " · number from telephony: " + (b.getString("number", "").isEmpty() ? "none" : "yes")
                 + " · contacts permission: " + (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
-                + " · shown: " + (caller.isEmpty() ? "Unknown caller" : looksLikeNumber(caller) ? "a name" : "a name"));
+                + " · shown: " + (caller.isEmpty() ? "Unknown caller" : looksLikeNumber(caller) ? "a number" : "a name"));
         callPhase = phase;
         if (changed) updatePhoneScreen();
     }
