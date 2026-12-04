@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
@@ -40,7 +41,7 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(20), dp(28), dp(20), dp(28));
         scroll.addView(col);
 
-        TextView title = text("Dash Nav 2", 30, INK, true); title.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView title = text("Dash Nav", 30, INK, true); title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView sub = text("GOOGLE MAPS ON YOUR HIMALAYAN 450", 12, MUTED, false); sub.setLetterSpacing(0.12f);
         col.addView(title); col.addView(sub);
 
@@ -65,6 +66,55 @@ public class MainActivity extends Activity {
         col.addView(preview);
 
         col.addView(section("Settings"));
+        
+        // --- NEW MAP QUALITY UI ---
+        col.addView(text("Map Quality & Latency", 15, INK, false));
+        TextView latHint = text("Lower latency reduces map lag on the dash by lowering video resolution.", 12, MUTED, false);
+        latHint.setPadding(0, 0, 0, dp(8));
+        col.addView(latHint);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, dp(4), 0, dp(12));
+
+        Button btnHigh = smallButton("High");
+        Button btnBal = smallButton("Balanced");
+        Button btnLow = smallButton("Low Latency");
+
+        SharedPreferences perfPrefs = getSharedPreferences("dash_perf", MODE_PRIVATE);
+        int currentMode = perfPrefs.getInt("latency_mode", 1);
+
+        java.util.function.Consumer<Integer> updateBtns = (mode) -> {
+            btnHigh.setBackground(round(mode == 0 ? ACCENT : CARD, dp(14)));
+            btnHigh.setTextColor(mode == 0 ? 0xFF04140F : INK);
+            btnBal.setBackground(round(mode == 1 ? ACCENT : CARD, dp(14)));
+            btnBal.setTextColor(mode == 1 ? 0xFF04140F : INK);
+            btnLow.setBackground(round(mode == 2 ? ACCENT : CARD, dp(14)));
+            btnLow.setTextColor(mode == 2 ? 0xFF04140F : INK);
+        };
+        updateBtns.accept(currentMode);
+
+        View.OnClickListener modeClick = v -> {
+            int m = (v == btnHigh) ? 0 : (v == btnBal) ? 1 : 2;
+            perfPrefs.edit().putInt("latency_mode", m).apply();
+            updateBtns.accept(m);
+            if (DashService.active) {
+                startForegroundService(new Intent(MainActivity.this, DashService.class).putExtra("latency_mode", m));
+            }
+        };
+
+        btnHigh.setOnClickListener(modeClick);
+        btnBal.setOnClickListener(modeClick);
+        btnLow.setOnClickListener(modeClick);
+
+        LinearLayout.LayoutParams lpBtn = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        lpBtn.setMargins(dp(2), 0, dp(2), 0);
+        btnRow.addView(btnHigh, lpBtn);
+        btnRow.addView(btnBal, lpBtn);
+        btnRow.addView(btnLow, lpBtn);
+        col.addView(btnRow);
+        // --------------------------
+
         col.addView(toggleRow("Dash turn circle", "Also show the turn on the dash's own circle (off: the turn card on the map)",
                 settings.dashTurnCircle(), settings::dashTurnCircle));
         col.addView(toggleRow("Save ride videos", "What the dash showed, as videos in your Gallery (Movies › Dash Nav)",
@@ -97,7 +147,7 @@ public class MainActivity extends Activity {
         obdState = text("", 13, INK, false); obdState.setPadding(0, dp(6), 0, 0); col.addView(obdState);
 
         col.addView(section("Bike data test"));
-        col.addView(text("Finds out what your dash (and OBD adapter) can tell Dash Nav 2: odometer, range, fuel, RPM… "
+        col.addView(text("Finds out what your dash (and OBD adapter) can tell Dash Nav: odometer, range, fuel, RPM… "
                 + "Run it while connected to the bike, parked. Takes about 5 minutes; saves a report to Download/Dash Nav.", 12, MUTED, false));
         Button probe = smallButton("Test bike data");
         probe.setOnClickListener(v -> startProbe());
@@ -207,7 +257,7 @@ public class MainActivity extends Activity {
         if (DashService.speedKmh > 5) { DashService.probeStatus = "Stop the bike first: the test only runs while parked"; return; }
         new android.app.AlertDialog.Builder(this).setTitle("Test bike data?")
                 .setMessage("Bike parked, ignition on.\n\n1. For 60 s, flip through your dash's screens (trip, fuel, range, settings) with the joystick.\n"
-                        + "2. Dash Nav 2 then sends test requests to the dash for about 3½ minutes. The dash may glitch or reconnect; that's expected. "
+                        + "2. Dash Nav then sends test requests to the dash for about 3½ minutes. The dash may glitch or reconnect; that's expected. "
                         + "Don't ride during the test.\n3. If you chose an OBD adapter, it reads the engine values.\n\nThe report is saved to Download/Dash Nav.")
                 .setPositiveButton("Start test", (d, w) -> startForegroundService(new Intent(this, DashService.class).putExtra("probe", true)))
                 .setNegativeButton("Cancel", null).show();
