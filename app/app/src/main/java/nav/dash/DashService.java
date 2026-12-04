@@ -111,6 +111,7 @@ public class DashService extends Service {
     private final long[] perf = new long[4];
     private volatile String caller = "";
     private volatile DashProtocol.Media music;
+    private volatile String lastSong = null;     // null until the first feed: no popup for the song already playing
     private Thread feeder;
     private String wifiPrefix;
     private volatile long fakeRingUntil, fakeCallUntil;
@@ -200,7 +201,7 @@ public class DashService extends Service {
         watchPowerButton();
         startGps();
 
-        seenMsgs = null;
+        seenMsgs = null; lastSong = null;
 
         return START_NOT_STICKY;
     }
@@ -444,24 +445,24 @@ public class DashService extends Service {
     private String cachedDist = "";
 
     static final float TURN_FULL_M = 400f;          // arrow starts filling here
-    static final float C_R = 0.26f, C_X = 0.19f;    // turn circle: bottom-left, fractions of canvas
+    static final float C_R = 0.195f, C_X = 0.19f, C_GAP = 0.10f;   // turn circle: bottom-left, fractions of canvas
     static final long POPUP_MS = 8000;              // call-connected / message popup lifetime
     static final long FEED_MS = 500;                // helper poll period (calls/nav text reach the dash within this)
     private volatile long feedMs;                   // last helper feed() duration, for the stats log
 
     private void initPaints() {
         if (paintsReady) return;
-        pDisc.setColor(0xCCF2F4F5); pDisc.setStyle(Paint.Style.FILL);
-        pRing.setColor(0xFF1B2329); pRing.setStyle(Paint.Style.STROKE); pRing.setStrokeWidth(3f);
-        pArrowDim.setColor(0xFFB4BEC4); pArrowDim.setStyle(Paint.Style.FILL);
-        pArrowFill.setColor(0xFF00B8D4); pArrowFill.setStyle(Paint.Style.FILL);
-        pText.setColor(0xFF10171C);
+        pDisc.setColor(0x8C10161B); pDisc.setStyle(Paint.Style.FILL);
+        pRing.setColor(0xCC2A2118); pRing.setStyle(Paint.Style.STROKE); pRing.setStrokeWidth(2.5f);
+        pArrowDim.setColor(0x99F29A2E); pArrowDim.setStyle(Paint.Style.FILL);
+        pArrowFill.setColor(0xFFFFA32B); pArrowFill.setStyle(Paint.Style.FILL);
+        pText.setColor(0xFFFFFFFF);
         pText.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         pText.setTextAlign(Paint.Align.CENTER);
         pPopBg.setColor(0xF20B1014); pPopBg.setStyle(Paint.Style.FILL);
         pPop.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
 
-        float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * 0.02f;
+        float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * C_GAP;
         float s = r * 1.2f;
         buildArrow(arrowR, cx - s / 2f, cy - s * 0.75f, s, false);
         buildArrow(arrowL, cx - s / 2f, cy - s * 0.75f, s, true);
@@ -545,14 +546,14 @@ public class DashService extends Service {
     static int round10(int m) { return m >= 1000 ? m : ((m + 5) / 10) * 10; }
 
     private void drawTurnCircle(Canvas c, NavState.Nav nav) {
-        final float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * 0.02f;
+        final float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * C_GAP;
         c.drawCircle(cx, cy, r, pDisc);
         c.drawCircle(cx, cy, r, pRing);
 
         boolean arrive = "arrive".equals(nav.kind);
         boolean hasDist = nav.turnMeters > 0;
         int m = round10(liveTurnMeters(nav));     // GPS-interpolated distance to the turn
-        float prog = hasDist ? 1f - Math.max(0f, Math.min(1f, m / TURN_FULL_M)) : (arrive ? 1f : 0f);
+        float prog = hasDist ? 1f - Math.max(0f, Math.min(1f, m / TURN_FULL_M)) : 1f;
         String k = nav.kind == null ? "" : nav.kind;
         Path arrow = k.equals("uturn") ? arrowU : k.equals("roundabout") ? arrowO
                 : (k.equals("straight") || k.equals("merge") || arrive) ? arrowS
@@ -601,7 +602,7 @@ public class DashService extends Service {
     /**
      * Popup sits flush on top of the dash's gold band (the band itself is drawn by the dash,
      * outside this video frame). Priority: ringing > call connected (8s) > message (8s).
-     * Ringing stays until answered/rejected: joystick select = answer, down = reject.
+     * Ringing stays until answered/rejected: joystick Up (or select) = answer, Down = reject.
      */
     private void drawPopup(Canvas c) {
         String label, line1, hintL = null, hintR = null;
@@ -610,7 +611,7 @@ public class DashService extends Service {
         int phase = callPhase;
         if (phase == 1) {
             label = "INCOMING CALL"; line1 = callerLabel();
-            hintL = "\u25B6 Answer"; hintR = "\u25BC Reject"; accent = 0xFF3FD07A;
+            hintL = "\u25B2 Answer"; hintR = "\u25BC Reject"; accent = 0xFF3FD07A;
         } else if (phase == 2 && System.currentTimeMillis() - callStart < POPUP_MS) {
             label = "CALL CONNECTED"; line1 = callerLabel() + " \u00B7 " + duration();
             hintR = "\u25BC End call"; accent = 0xFF3FB6A8;
@@ -681,7 +682,8 @@ public class DashService extends Service {
         return wallpaper;
     }
 
-    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Messages: Toggle", "Exit Navigation", "Close Menu"};
+    static final String[] MENU = {"Play / Pause", "Next song", "Previous song", "Volume up", "Volume down",
+            "Map Quality: Switch", "Phone Screen: Toggle", "Popups: Toggle", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
 
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
@@ -722,18 +724,21 @@ public class DashService extends Service {
         if (ghost(code)) return;
         long now = SystemClock.elapsedRealtime();
 
-        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP);
+        boolean isUp = (code == UP);                         // README: incoming call, Up = answer
+        boolean isDown = (code == 0x05 || code == DOWN);     // Down = reject / hang up
         boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT);
         boolean isClose = (code == LEFT || code == PREV);
 
         try {
-            if (callPhase == 1 && isSelect) { hp.key(79); badge("Answered"); }            // answer from popup
+            if (callPhase == 1 && (isSelect || isUp)) { hp.key(79); badge("Answered"); }            // answer from popup
             else if (callPhase != 0 && (isDown || code == CALL_DOWN)) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
             else if (menuOpen) {
                 menuAt = now;
-                if (isDown) menuSel = (menuSel + 1) % MENU.length;
+                if (isDown || isUp) menuSel = (menuSel + 1) % MENU.length;
                 else if (isSelect) menuAction(menuSel);
                 else if (isClose) menuOpen = false;
+            } else if (code == NEXT) { hp.mediaAction(1); badge("Next song");
+            } else if (code == PREV) { hp.mediaAction(2); badge("Previous song");
             } else if (isDown) {
                 if (now - lastDownAt < 2500) { menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
                 else { lastDownAt = now; hintUntil = now + 2500; }
@@ -742,20 +747,33 @@ public class DashService extends Service {
         } catch (RemoteException ignored) {}
     }
 
+    private void volume(int dir) {
+        android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+        am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                dir > 0 ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER, 0);
+        badge("Volume " + am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) + "/" + am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+    }
+
     private void menuAction(int i) {
         IDashHelper hp = helper; menuOpen = false;
         try {
             switch (i) {
-                case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
-                case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                case 2:
+                case 0: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
+                case 1: if (hp != null) hp.mediaAction(1); badge("Next song"); break;
+                case 2: if (hp != null) hp.mediaAction(2); badge("Previous song"); break;
+                case 3: volume(+1); break;
+                case 4: volume(-1); break;
+                case 5: applyLatencyMode((latencyMode + 1) % 3, true); break;
+                case 6: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
+                case 7:
                     msgPopups = !msgPopups;
                     getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
-                    badge(msgPopups ? "Messages on" : "Messages off"); break;
-                case 3: giveBack(); running = false; break;
-                case 4: break;
+                    badge(msgPopups ? "Popups on" : "Popups off"); break;
+                case 8: giveBack(); running = false; break;
+                case 9: break;
             }
         } catch (Exception ignored) {}
+        if (i == 3 || i == 4) { menuOpen = true; menuAt = SystemClock.elapsedRealtime(); }   // volume: stay in the menu
     }
 
     private void feedLoop() {
@@ -787,6 +805,16 @@ public class DashService extends Service {
         messages(b);
         String pkg = b.getString("mediaPkg");
         music = pkg == null ? null : new DashProtocol.Media(b.getString("song", ""), b.getString("album", ""), b.getString("artist", ""), b.getBoolean("playing"));
+        DashProtocol.Media nm = music;
+        String songKey = nm == null ? "" : nm.title + "|" + nm.artist;
+        if (!songKey.equals(lastSong)) {
+            if (lastSong != null && nm != null && nm.playing && !nm.title.isEmpty() && msgPopups && callPhase == 0) {
+                notifTitle = "Now playing";
+                notifText = clip(nm.artist.isEmpty() ? nm.title : nm.title + " \u00b7 " + nm.artist, 120);
+                notifTime = SystemClock.elapsedRealtime();
+            }
+            lastSong = songKey;
+        }
         pushBand();
         DashLink l = link;
         if (l != null) l.setGps(now - lastFix < 5000, heading);
