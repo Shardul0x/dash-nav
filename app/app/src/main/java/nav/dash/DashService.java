@@ -434,7 +434,28 @@ public class DashService extends Service {
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
         if (mapsOnDash && nav.active() && frame != null) {
-            c.drawBitmap(frame, cropRect, dst, filter); overlay.draw(c, nav);
+            c.drawBitmap(frame, cropRect, dst, filter); 
+            
+            // --- NEW: PREMIUM NATIVE UI HACK ---
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0xFF0B1014); // Dark Tripper background color
+            c.drawRect(0, 0, OW, 125, p); // Covers the clunky Google Maps green banner
+            
+            if (nav.instruction != null && !nav.instruction.isEmpty()) {
+                p.setColor(0xFFFFFFFF); // White text
+                p.setTextSize(44);
+                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+                c.drawText(NavText.clean(nav.instruction), 24, 60, p);
+            }
+            if (nav.turnMeters > 0) {
+                p.setColor(0xFF3FB6A8); // Dash Nav Cyan Accent
+                p.setTextSize(34);
+                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
+                c.drawText("In " + nav.turnMeters + " meters", 24, 110, p);
+            }
+            // -----------------------------------
+            
+            overlay.draw(c, nav);
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
         }
         else overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
