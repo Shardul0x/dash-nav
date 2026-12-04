@@ -16,6 +16,8 @@ final class NotifDump {
     static final class Result {
         boolean nav; String title = "", text = "", sub = ""; int progress = -1, max = -1;
         String caller = "";   // title of a call notification (incoming or ongoing), "" if none
+        /** Message notifications currently in the tray: {pkg, title, text}. */
+        final java.util.List<String[]> msgs = new java.util.ArrayList<>();
     }
 
     private static final Pattern PKG = Pattern.compile("pkg=(\\S+)");
@@ -33,7 +35,8 @@ final class NotifDump {
             String pkg = find(PKG, head), ch = find(CHANNEL, head), cat = find(CATEGORY, head);
             boolean isNav = MAPS.equals(pkg) && (ch.startsWith("1_foreground") || "navigation".equals(cat));
             boolean isCall = "call".equals(cat);
-            if (!isNav && !isCall) continue;
+            boolean isMsg = !isNav && !isCall && isMessage(pkg, cat, head);
+            if (!isNav && !isCall && !isMsg) continue;
             String title = "", text = "", sub = ""; int prog = -1, max = -1;
             String[] lines = b.split("\n");
             for (int i = 1; i < lines.length; i++) {
@@ -54,8 +57,20 @@ final class NotifDump {
                 r.nav = true; r.title = title; r.text = text; r.sub = sub; r.progress = prog; r.max = max;
             }
             if (isCall && r.caller.isEmpty()) r.caller = callerName(title, text);
+            if (isMsg && !title.isEmpty() && !text.isEmpty() && !SUMMARY_TEXT.matcher(text).matches())
+                r.msgs.add(new String[]{pkg, title, text});
         }
         return r;
+    }
+
+    private static final Pattern MSG_PKG = Pattern.compile("(?i)whatsapp|telegram|messaging|\\.mms|\\.sms|thoughtcrime|orca|messenger");
+    private static final Pattern SUMMARY_TEXT = Pattern.compile("(?i)^\\d+\\s+(new\\s+)?messages?\\b.*");   // "3 new messages" group summaries
+
+    /** A chat message: category "msg" or a known messaging app; never ongoing, a group summary, Maps or ourselves. */
+    static boolean isMessage(String pkg, String cat, String head) {
+        if (pkg.startsWith("nav.dash") || MAPS.equals(pkg)) return false;
+        if (head.contains("GROUP_SUMMARY") || head.contains("ONGOING_EVENT") || head.contains("FOREGROUND_SERVICE")) return false;
+        return "msg".equals(cat) || MSG_PKG.matcher(pkg).find();
     }
 
     private static final Pattern GENERIC = Pattern.compile(
