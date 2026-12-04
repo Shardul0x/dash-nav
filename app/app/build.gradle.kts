@@ -15,8 +15,8 @@ android {
         applicationId = "nav.dash"
         minSdk = 34
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.2.0"
     }
     buildFeatures { aidl = true; buildConfig = true }
     compileOptions {
