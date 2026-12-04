@@ -40,6 +40,26 @@ public class NotifDumpTest {
         String samsung = "    NotificationRecord(0x3: pkg=com.samsung.android.incallui user=UserHandle{0} id=1 tag=null importance=5 key=z: Notification(channel=incoming category=call flags=ONGOING_EVENT vis=PUBLIC))\n"
                 + "                android.title=String (Incoming call)\n                android.text=String (Corner Office)\n";
         eq("samsung record", NotifDump.parse("  Notification List:\n" + samsung).caller, "Corner Office");
+        // chat messages (no notification access): WhatsApp / category=msg shown, noise skipped
+        String wa = "    NotificationRecord(0x4: pkg=com.whatsapp user=UserHandle{0} id=5 tag=null importance=4 key=a: Notification(channel=messages category=msg flags=AUTO_CANCEL vis=PRIVATE))\n"
+                + "                android.title=String (Shambhavi)\n                android.text=SpannableString (Where are you?)\n";
+        String waWeb = "    NotificationRecord(0x5: pkg=com.whatsapp user=UserHandle{0} id=6 tag=null importance=2 key=b: Notification(channel=silent flags=ONGOING_EVENT|FOREGROUND_SERVICE vis=PRIVATE))\n"
+                + "                android.title=String (WhatsApp Web)\n                android.text=String (Web is active)\n";
+        String summary = "    NotificationRecord(0x6: pkg=com.whatsapp user=UserHandle{0} id=7 tag=null importance=4 key=c: Notification(channel=messages category=msg flags=GROUP_SUMMARY vis=PRIVATE))\n"
+                + "                android.title=String (WhatsApp)\n                android.text=String (3 new messages)\n";
+        String sms = "    NotificationRecord(0x7: pkg=com.google.android.apps.messaging user=UserHandle{0} id=8 tag=null importance=4 key=d: Notification(channel=c category=msg vis=PRIVATE))\n"
+                + "                android.title=String (HDFC)\n                android.text=String (Rs 500 debited)\n";
+        String own = "    NotificationRecord(0x8: pkg=nav.dash user=UserHandle{0} id=1 tag=null importance=2 key=e: Notification(channel=dash category=msg vis=PRIVATE))\n"
+                + "                android.title=String (Dash Nav 2)\n                android.text=String (Waiting)\n";
+        NotifDump.Result rm = NotifDump.parse("  Notification List:\n" + wa + waWeb + summary + sms + own + call + turn);
+        eq("message count (web/summary/own skipped)", rm.msgs.size(), 2);
+        eq("whatsapp pkg", rm.msgs.get(0)[0], "com.whatsapp");
+        eq("whatsapp title", rm.msgs.get(0)[1], "Shambhavi");
+        eq("whatsapp text", rm.msgs.get(0)[2], "Where are you?");
+        eq("sms title", rm.msgs.get(1)[1], "HDFC");
+        eq("call still found next to messages", rm.caller, "Alex");
+        eq("nav still found next to messages", rm.nav, true);
+        eq("no messages in a quiet tray", NotifDump.parse("  Notification List:\n" + other).msgs.size(), 0);
         System.out.println(n - fail + "/" + n + " passed");
         System.exit(fail == 0 ? 0 : 1);
     }
