@@ -72,16 +72,30 @@ public class DashService extends Service {
 
     static volatile String notifTitle = "", notifText = "";
     static volatile long notifTime = 0;
+    static volatile boolean msgPopups = true;
+    private String lastNotifSig = ""; private long lastNotifAt;
     private final BroadcastReceiver notifReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            String ti = intent.getStringExtra("title");
-            String t = intent.getStringExtra("text");
-            if (t != null && t.length() > 60) t = t.substring(0, 57) + "...";
-            notifTitle = ti == null ? "" : ti;
-            notifText = t == null ? "" : t;
-            notifTime = SystemClock.elapsedRealtime();
+            if (!msgPopups) return;
+            if (intent.getBooleanExtra("ongoing", false)) return;           // downloads, music, nav, timers
+            String pkg = intent.getStringExtra("pkg");
+            if (pkg != null && (pkg.equals(context.getPackageName()) || pkg.equals(MAPS) || pkg.startsWith("com.android.systemui"))) return;
+            String ti = clip(intent.getStringExtra("title"), 40);
+            String t = clip(intent.getStringExtra("text"), 120);
+            if (ti.isEmpty() && t.isEmpty()) return;
+            long now = SystemClock.elapsedRealtime();
+            String sig = ti + "|" + t;
+            if (sig.equals(lastNotifSig) && now - lastNotifAt < 30_000) return;   // duplicate
+            lastNotifSig = sig; lastNotifAt = now;
+            notifTitle = ti; notifText = t; notifTime = now;
         }
     };
+
+    private static String clip(String s, int max) {
+        if (s == null) return "";
+        s = s.replaceAll("\\s+", " ").trim();
+        return s.length() > max ? s.substring(0, max - 1) + "\u2026" : s;
+    }
 
     private volatile boolean running, panelOff, riderDark, mapsOnDash, movingMaps;
     private volatile int callPhase, fps = FPS_START, displayId = -1;
@@ -132,6 +146,7 @@ public class DashService extends Service {
 
         SharedPreferences prefs = getSharedPreferences("dash_perf", MODE_PRIVATE);
         latencyMode = prefs.getInt("latency_mode", 1);
+        msgPopups = prefs.getBoolean("msg_popups", true);
 
         if (intent != null && intent.hasExtra("latency_mode")) {
             int reqMode = Math.max(0, Math.min(2, intent.getIntExtra("latency_mode", 1)));
@@ -147,6 +162,8 @@ public class DashService extends Service {
             return START_NOT_STICKY;
         }
         if (BuildConfig.DEBUG && intent != null && intent.hasExtra("fake_call")) { fakeCall(intent.getStringExtra("fake_call")); return START_NOT_STICKY; }
+        if (BuildConfig.DEBUG && intent != null && intent.hasExtra("fake_msg")) { fakeMsg(intent.getStringExtra("fake_msg")); return START_NOT_STICKY; }
+        if (BuildConfig.DEBUG && intent != null && intent.hasExtra("fake_nav")) { fakeNav(intent.getStringExtra("fake_nav"), intent.getIntExtra("fake_m", 400)); return START_NOT_STICKY; }
         if (running) return START_NOT_STICKY;
 
         settings = new Settings(this);
@@ -259,6 +276,7 @@ public class DashService extends Service {
                 long tD = SystemClock.elapsedRealtimeNanos();
                 perf[0] += tB - tA; perf[1] += tC - tB; perf[2] += tD - tC; perf[3]++;
                 if (perf[3] == 24) { Log.i(TAG, String.format(Locale.US, "perf ms/frame: acquire %.1f lock %.1f draw+post %.1f · target %d fps", perf[0] / 24e6, perf[1] / 24e6, perf[2] / 24e6, fps)); perf[0] = perf[1] = perf[2] = perf[3] = 0; }
+                if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s", fps, feedMs, batteryTemp(), detail)); }
                 if (MainActivity.visible && t0 - lastSnap > 3_000) { snapshot(frame, overlay, nav); lastSnap = t0; }
                 if (video != null && t0 - videoAt > (BuildConfig.DEBUG ? 60_000 : 5 * 60_000)) { enc.rotate(new RideVideo(this)); videoAt = t0; }
                 if (mapsOnDash && t0 - lastBlackCheck >= 2_000) { lastBlackCheck = t0; checkMapsDrawing(frame, t0); }
@@ -416,7 +434,7 @@ public class DashService extends Service {
     private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pPopBg = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pPop = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path arrowR = new Path(), arrowL = new Path(), arrowS = new Path();
+    private final Path arrowR = new Path(), arrowL = new Path(), arrowS = new Path(), arrowU = new Path(), arrowO = new Path();
     private boolean paintsReady;
     private int cachedMeters = Integer.MIN_VALUE;
     private String cachedDist = "";
@@ -424,6 +442,8 @@ public class DashService extends Service {
     static final float TURN_FULL_M = 400f;          // arrow starts filling here
     static final float C_R = 0.26f, C_X = 0.19f;    // turn circle: bottom-left, fractions of canvas
     static final long POPUP_MS = 8000;              // call-connected / message popup lifetime
+    static final long FEED_MS = 500;                // helper poll period (calls/nav text reach the dash within this)
+    private volatile long feedMs;                   // last helper feed() duration, for the stats log
 
     private void initPaints() {
         if (paintsReady) return;
@@ -442,6 +462,8 @@ public class DashService extends Service {
         buildArrow(arrowR, cx - s / 2f, cy - s * 0.75f, s, false);
         buildArrow(arrowL, cx - s / 2f, cy - s * 0.75f, s, true);
         buildStraight(arrowS, cx - s / 2f, cy - s * 0.75f, s);
+        buildUturn(arrowU, cx - s / 2f, cy - s * 0.75f, s);
+        buildRound(arrowO, cx - s / 2f, cy - s * 0.75f, s);
         paintsReady = true;
     }
 
@@ -467,6 +489,54 @@ public class DashService extends Service {
         out.close();
     }
 
+    /** U-turn (clockwise, left-hand traffic). */
+    private static void buildUturn(Path out, float x, float y, float s) {
+        float[][] p = {{0.15f,1f},{0.15f,0.12f},{0.77f,0.12f},{0.77f,0.62f},{0.89f,0.62f},{0.695f,0.95f},
+                       {0.50f,0.62f},{0.62f,0.62f},{0.62f,0.27f},{0.30f,0.27f},{0.30f,1f}};
+        out.reset();
+        for (int i = 0; i < p.length; i++) {
+            float ax = x + p[i][0] * s, ay = y + p[i][1] * s;
+            if (i == 0) out.moveTo(ax, ay); else out.lineTo(ax, ay);
+        }
+        out.close();
+    }
+
+    /** Roundabout: ring (hole holds the exit number) + entry stub below + exit arrow above. */
+    private static void buildRound(Path out, float x, float y, float s) {
+        out.reset();
+        float cx = x + 0.5f * s, cy = y + 0.55f * s;
+        out.addCircle(cx, cy, 0.30f * s, Path.Direction.CW);
+        out.addCircle(cx, cy, 0.18f * s, Path.Direction.CCW);
+        out.addRect(x + 0.42f * s, y + 0.84f * s, x + 0.58f * s, y + s, Path.Direction.CW);
+        out.addRect(x + 0.44f * s, y + 0.18f * s, x + 0.56f * s, y + 0.30f * s, Path.Direction.CW);
+        out.moveTo(x + 0.28f * s, y + 0.20f * s);
+        out.lineTo(x + 0.50f * s, y - 0.04f * s);
+        out.lineTo(x + 0.72f * s, y + 0.20f * s);
+        out.close();
+    }
+
+    private static final java.util.regex.Pattern EXIT_RE = java.util.regex.Pattern.compile(
+            "\\b(?:(\\d{1,2})(?:st|nd|rd|th)|(first|second|third|fourth|fifth|sixth))\\s+exit\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private String exitFor = null; private int exitCached;
+
+    /** "At the roundabout, take the 2nd exit onto X" -> 2, else 0. Cached per instruction. */
+    private int exitNumber(String instr) {
+        if (instr == null) return 0;
+        if (instr.equals(exitFor)) return exitCached;
+        int n = 0;
+        java.util.regex.Matcher m = EXIT_RE.matcher(instr);
+        if (m.find()) {
+            if (m.group(1) != null) n = Integer.parseInt(m.group(1));
+            else switch (m.group(2).toLowerCase(Locale.US)) {
+                case "first": n = 1; break; case "second": n = 2; break; case "third": n = 3; break;
+                case "fourth": n = 4; break; case "fifth": n = 5; break; default: n = 6;
+            }
+        }
+        exitFor = instr; exitCached = n;
+        return n;
+    }
+
     /** 10 m steps below 1 km, untouched above. */
     static int round10(int m) { return m >= 1000 ? m : ((m + 5) / 10) * 10; }
 
@@ -480,7 +550,8 @@ public class DashService extends Service {
         int m = round10(liveTurnMeters(nav));     // GPS-interpolated distance to the turn
         float prog = hasDist ? 1f - Math.max(0f, Math.min(1f, m / TURN_FULL_M)) : (arrive ? 1f : 0f);
         String k = nav.kind == null ? "" : nav.kind;
-        Path arrow = (k.equals("straight") || k.equals("merge") || arrive) ? arrowS
+        Path arrow = k.equals("uturn") ? arrowU : k.equals("roundabout") ? arrowO
+                : (k.equals("straight") || k.equals("merge") || arrive) ? arrowS
                 : k.contains("left") ? arrowL : arrowR;
 
         c.drawPath(arrow, pArrowDim);
@@ -493,6 +564,15 @@ public class DashService extends Service {
                 c.drawPath(arrow, pArrowFill);
             } finally {
                 c.restoreToCount(sc);
+            }
+        }
+
+        if (k.equals("roundabout")) {
+            int ex = exitNumber(nav.instruction);
+            if (ex > 0) {
+                float s = r * 1.2f, ay = cy - s * 0.75f;
+                pText.setTextSize(r * 0.24f);
+                c.drawText(String.valueOf(ex), cx, ay + s * 0.55f + r * 0.08f, pText);
             }
         }
 
@@ -531,7 +611,7 @@ public class DashService extends Service {
             label = "CALL CONNECTED"; line1 = callerLabel() + " \u00B7 " + duration();
             hintR = "\u25BC End call"; accent = 0xFF3FB6A8;
         } else if (phase == 0 && notifTime > 0 && nowR - notifTime < POPUP_MS) {
-            label = notifTitle; line1 = notifText; accent = 0xFF3FB6A8;
+            label = notifTitle.isEmpty() ? "Notification" : notifTitle; line1 = notifText; accent = 0xFF3FB6A8;
         } else return;
 
         boolean hints = hintL != null || hintR != null;
@@ -572,9 +652,13 @@ public class DashService extends Service {
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
         initPaints();
-        if (mapsOnDash && nav.active() && frame != null) {
-            c.drawBitmap(frame, cropRect, dst, filter);   // Google Maps layer, aspect untouched
-            drawTurnCircle(c, nav);
+        NavState.Nav nv = nav;
+        boolean fake = BuildConfig.DEBUG && SystemClock.elapsedRealtime() < fakeNavUntil;
+        if (fake) nv = fakeNavNow();
+        if (fake || (mapsOnDash && nav.active() && frame != null)) {
+            if (frame != null) c.drawBitmap(frame, cropRect, dst, filter);   // Google Maps layer, aspect untouched
+            else c.drawColor(0xFF39424A);
+            drawTurnCircle(c, nv);
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
             drawPopup(c);
         } else {
@@ -593,7 +677,7 @@ public class DashService extends Service {
         return wallpaper;
     }
 
-    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Exit Navigation", "Close Menu"};
+    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Messages: Toggle", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
 
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
@@ -660,8 +744,12 @@ public class DashService extends Service {
             switch (i) {
                 case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
                 case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                case 2: giveBack(); running = false; break;
-                case 3: break;
+                case 2:
+                    msgPopups = !msgPopups;
+                    getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
+                    badge(msgPopups ? "Messages on" : "Messages off"); break;
+                case 3: giveBack(); running = false; break;
+                case 4: break;
             }
         } catch (Exception ignored) {}
     }
@@ -670,14 +758,15 @@ public class DashService extends Service {
         while (running && !Thread.currentThread().isInterrupted()) {
             long t = SystemClock.elapsedRealtime();
             feedOnce();
-            SystemClock.sleep(Math.max(100, 1000 - (SystemClock.elapsedRealtime() - t)));
+            SystemClock.sleep(Math.max(100, FEED_MS - (SystemClock.elapsedRealtime() - t)));
         }
     }
 
     private void feedOnce() {
         IDashHelper hp = helper; if (hp == null) return;
-        Bundle b;
+        Bundle b; long f0 = SystemClock.elapsedRealtime();
         try { b = hp.feed(); } catch (Exception e) { Log.w(TAG, "feed", e); return; }
+        feedMs = SystemClock.elapsedRealtime() - f0;
         NavState.update(b);
         long now = SystemClock.elapsedRealtime();
         boolean arriving = NavState.current.active() && "arrive".equals(NavState.current.kind);
@@ -831,6 +920,26 @@ public class DashService extends Service {
         long now = System.currentTimeMillis();
         fakeRingUntil = now + 12_000; fakeCallUntil = now + 30_000;
         new Handler(Looper.getMainLooper()).postDelayed(() -> nm.cancel(77), 30_000);
+    }
+
+    // ---- debug-only test hooks (no bike needed) ----
+    private volatile long fakeNavAt, fakeNavUntil; private volatile int fakeNavM; private volatile String fakeNavText = "";
+    /** adb: --es fake_nav "Turn left onto Test Rd" --ei fake_m 400  (counts down 10 m/s; "off" cancels) */
+    private void fakeNav(String text, int meters) {
+        if (text == null || text.equals("off")) { fakeNavUntil = 0; return; }
+        fakeNavText = text; fakeNavM = meters; fakeNavAt = SystemClock.elapsedRealtime();
+        fakeNavUntil = fakeNavAt + meters * 100L + 4000;
+    }
+    private NavState.Nav fakeNavNow() {
+        int m = Math.max(0, fakeNavM - (int) ((SystemClock.elapsedRealtime() - fakeNavAt) / 100));
+        return NavState.parse(m + " m \u00b7 " + fakeNavText, "", "Arrive 11:48", 0, 5000, null);
+    }
+    /** adb: --es fake_msg "Sender|message text" */
+    private void fakeMsg(String s) {
+        if (s == null) return;
+        String[] p = s.split("\\|", 2);
+        notifTitle = clip(p[0], 40); notifText = p.length > 1 ? clip(p[1], 120) : "";
+        notifTime = SystemClock.elapsedRealtime();
     }
 
     private void stopAll() {
