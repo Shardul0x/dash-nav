@@ -43,15 +43,14 @@ import rikka.shizuku.Shizuku;
 public class DashService extends Service {
     static final String TAG = "DashNav";
 
-    // Base virtual display dimensions (proportional layout around rider arrow at 72.25% X, 93% Y)
+    // Base virtual display dimensions
     static final int BASE_VW = 1600, BASE_VH = 760, BASE_VDPI = 140;
     static final float ARROW_X = 0.7225f, ARROW_Y = 0.93f;
     static final int BASE_CW = 520, BASE_CH = 297;
 
-    // Runtime virtual display dimensions adjusted by latencyMode (0 = High Quality, 1 = Balanced, 2 = Low Latency)
     private int vw = BASE_VW, vh = BASE_VH, vdpi = BASE_VDPI;
     private Rect cropRect = computeCrop(BASE_VW, BASE_VH, BASE_CW, BASE_CH);
-    static volatile int latencyMode = 1; // Default: Balanced
+    static volatile int latencyMode = 1;
 
     static Rect computeCrop(int w, int h, int cw, int ch) {
         int left = Math.round(w * ARROW_X - cw / 2f), top = Math.round(h * ARROW_Y - ch * 0.85f);
@@ -70,6 +69,19 @@ public class DashService extends Service {
     static volatile float speedKmh;
     static volatile String probeStatus = "";
     static volatile DashLink linkNow;
+
+    static volatile String notifTitle = "", notifText = "";
+    static volatile long notifTime = 0;
+    private final BroadcastReceiver notifReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            notifTitle = intent.getStringExtra("title");
+            String t = intent.getStringExtra("text");
+            if (t != null && t.length() > 60) t = t.substring(0, 57) + "..."; 
+            notifText = t;
+            notifTime = SystemClock.elapsedRealtime();
+        }
+    };
+
     private volatile boolean running, panelOff, riderDark, mapsOnDash, movingMaps;
     private volatile int callPhase, fps = FPS_START, displayId = -1;
     private volatile long callStart, navLostAt, lastPowerAt, arrivedAt;
@@ -107,9 +119,7 @@ public class DashService extends Service {
     @Override public void onDestroy() {
         try { Encoder e = enc; if (e != null && e.current() != null) e.current().finish(); } catch (Exception ignored) {}
         RideLog.stop();
-        if (wake != null && wake.isHeld()) {
-            wake.release();
-        }
+        if (wake != null && wake.isHeld()) wake.release();
         super.onDestroy();
     }
 
@@ -139,18 +149,10 @@ public class DashService extends Service {
         if (running) return START_NOT_STICKY;
 
         settings = new Settings(this);
-        if (BuildConfig.DEBUG && intent != null) {
-            if (intent.hasExtra("test_mode")) settings.testMode(intent.getBooleanExtra("test_mode", false));
-            if (intent.hasExtra("record")) settings.record(intent.getBooleanExtra("record", false));
-            if (intent.hasExtra("dash_turn_circle")) settings.dashTurnCircle(intent.getBooleanExtra("dash_turn_circle", false));
-            wifiPrefix = intent.getStringExtra("wifi_prefix");
-            if (intent.hasExtra("wallpaper")) settings.wallpaper(intent.getBooleanExtra("wallpaper", false));
-            fakeRpm = intent.getBooleanExtra("fake_rpm", false);
-            if (intent.hasExtra("rpm_bar")) settings.rpmBar(intent.getBooleanExtra("rpm_bar", false));
-        }
         dest = intent == null ? null : intent.getStringExtra("dest");
         if (dest != null && dest.trim().isEmpty()) dest = null;
         seconds = intent == null ? 0 : intent.getIntExtra("seconds", 0);
+        
         if (!Shizuku.pingBinder()) { fail("Shizuku isn't running: open Shizuku and tap Start"); return START_NOT_STICKY; }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { fail("Allow Dash Nav in Shizuku first"); return START_NOT_STICKY; }
 
@@ -162,40 +164,37 @@ public class DashService extends Service {
 
         running = true; active = true; panelOff = false; riderDark = false; mapsOnDash = false; fps = FPS_START;
         linkStatus = ""; detail = ""; set("Starting…");
+        
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "dashnav:ride");
         wake.acquire(12 * 60 * 60 * 1000L);
+        
         RideLog.start(this);
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
         Shizuku.bindUserService(args, conn);
         watchPowerButton();
         startGps();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(notifReceiver, new IntentFilter("dashnav.NEW_NOTIF"), Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(notifReceiver, new IntentFilter("dashnav.NEW_NOTIF"));
+        }
+
         return START_NOT_STICKY;
     }
 
     private void applyLatencyMode(int mode, boolean showBadge) {
         latencyMode = Math.max(0, Math.min(2, mode));
         getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putInt("latency_mode", latencyMode).apply();
-        if (frameFilter != null) {
-            frameFilter.setFilterBitmap(latencyMode == 0);
-        }
+        if (frameFilter != null) frameFilter.setFilterBitmap(latencyMode == 0);
         Encoder e = enc;
-        if (e != null) {
-            e.bitrate(fps);
-            e.keyframe();
-        }
+        if (e != null) { e.bitrate(fps); e.keyframe(); }
         RideLog.add("perf: switched to " + latencyLabel(latencyMode));
         if (showBadge) badge("Map: " + latencyLabel(latencyMode));
     }
 
-    static String latencyLabel(int mode) {
-        switch (mode) {
-            case 0: return "High quality";
-            case 2: return "Low latency";
-            default: return "Balanced";
-        }
-    }
+    static String latencyLabel(int mode) { return mode == 0 ? "High quality" : mode == 2 ? "Low latency" : "Balanced"; }
 
-    // ================================ engine ================================
     private void run() {
         ImageReader reader = ImageReader.newInstance(vw, vh, PixelFormat.RGBA_8888, 3,
                 HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
@@ -215,15 +214,11 @@ public class DashService extends Service {
             if (settings.record()) video = new RideVideo(this);
             enc = new Encoder(v, video);
             DashLink.Config lc = settings.linkConfig();
-            if (BuildConfig.DEBUG && wifiPrefix != null) lc.ssidPrefix = wifiPrefix;
             link = new DashLink(this, lc, this::navFields, new DashLink.Listener() {
                 @Override public void onState(DashLink.State s, String d) {
                     linkStatus = d; RideLog.add("dash link: " + s + " · " + d);
                     if (running) set(s == DashLink.State.STREAMING ? (mapsOnDash ? "On the dash" : "On the dash (waiting for navigation)") : "Waiting for the dash");
-                    if (s == DashLink.State.STREAMING) {
-                        v.waitForKeyframe();
-                        if (enc != null) enc.keyframe();
-                    }
+                    if (s == DashLink.State.STREAMING) { v.waitForKeyframe(); if (enc != null) enc.keyframe(); }
                     updatePhoneScreen();
                 }
                 @Override public void onButton(int code) { button(code); }
@@ -277,15 +272,6 @@ public class DashService extends Service {
                         if (fps != before) enc.bitrate(fps);
                         detail = String.format(Locale.US, "%d fps (%s) · %d/%d acked", fps, latencyLabel(latencyMode), da, ds);
                     }
-                    if (lastAdapt > 0 && t0 - lastStat >= 30_000) {
-                        double secs = (t0 - lastStat) / 1000.0;
-                        RideLog.add(String.format(Locale.US, "stream: %d fps · sent %.1f/s · %.0f kbps · keyframes %d · dash acks: frame %d, keyframe %d · maps on dash %s · phone %.1f °C",
-                                fps, (sent - sentAtStat) / secs, (v.bytes - bytesAtStat) * 8 / secs / 1000, v.keyframes - keysAtStat,
-                                l.acksFrame - ackFAtStat, l.acksKey - ackKAtStat, mapsOnDash ? "yes" : "no", batteryTemp()));
-                        String msgs = l.messageSummary(); if (!msgs.isEmpty()) RideLog.add("dash sent: " + msgs);
-                        ObdLink o = obd; if (o != null) RideLog.add("rpm bar: " + o.status);
-                        sentAtStat = sent; bytesAtStat = v.bytes; keysAtStat = v.keyframes; ackFAtStat = l.acksFrame; ackKAtStat = l.acksKey; lastStat = t0;
-                    } else if (lastStat == 0) { lastStat = t0; sentAtStat = sent; bytesAtStat = v.bytes; keysAtStat = v.keyframes; ackFAtStat = l.acksFrame; ackKAtStat = l.acksKey; }
                     sentAtAdapt = sent; ackedAtAdapt = acked; lastAdapt = t0;
                 }
                 SystemClock.sleep(Math.max(0, 1000 / fps - (SystemClock.elapsedRealtime() - t0)));
@@ -307,7 +293,6 @@ public class DashService extends Service {
         }
     }
 
-    // ================================ Google Maps: idle / take over / give back ================================
     private void startMaps() throws RemoteException {
         if (dest == null) {
             if (NavState.current.active()) takeOver();
@@ -331,18 +316,13 @@ public class DashService extends Service {
             helper.startOnDisplay(displayId, "-a android.intent.action.VIEW -d " + uri + " " + MAPS);
             for (int i = 0; i < 80 && !NavState.current.active() && running; i++) { SystemClock.sleep(250); if (i % 4 == 3) feedOnce(); }
             if (NavState.current.active()) return;
-            Log.w(TAG, "navigation didn't start, retrying");
         }
-        set("Google Maps didn't start navigation: start it in Maps");
     }
 
     private volatile long blackSince; private volatile int blackFixes;
     private volatile ObdLink obd; private volatile boolean mapDark = true, fakeRpm;
 
-    private int currentRpm() {
-        if (BuildConfig.DEBUG && fakeRpm) { double t = SystemClock.elapsedRealtime() / 1000.0; return (int) (1500 + 3700 * (1 - Math.cos(t * 0.9))); }
-        ObdLink o = obd; return o == null ? -1 : o.liveRpm();
-    }
+    private int currentRpm() { return obd == null ? -1 : obd.liveRpm(); }
 
     private void checkMapsDrawing(Bitmap frame, long now) {
         boolean black = true;
@@ -360,10 +340,9 @@ public class DashService extends Service {
             } catch (Exception e) { return; }
         }
         if (!black) { if (blackSince > 0) RideLog.add("maps: drawing again"); blackSince = 0; return; }
-        if (blackSince == 0) { blackSince = now; RideLog.add("maps: on the dash but " + (frame == null ? "no picture yet" : "black")); return; }
+        if (blackSince == 0) { blackSince = now; return; }
         if (now - blackSince >= 5_000 && blackFixes < 3) {
             blackFixes++; blackSince = now;
-            RideLog.add("maps: still black: bringing it to the front (" + blackFixes + "/3)");
             IDashHelper hp = helper; if (hp != null) resumeMaps(hp);
         }
     }
@@ -392,7 +371,6 @@ public class DashService extends Service {
             }
             hp.moveTask(Integer.parseInt(task[0]), displayId);
             mapsOnDash = true; navLostAt = 0; blackSince = 0; blackFixes = 0;
-            RideLog.add("maps: moved to the dash (task " + task[0] + ")");
             SystemClock.sleep(400); resumeMaps(hp);
             set("On the dash");
             Encoder e = enc; if (e != null) e.keyframe();
@@ -408,7 +386,6 @@ public class DashService extends Service {
             String[] task = hp.mapsTask().trim().split(" ");
             if (task.length == 2 && Integer.parseInt(task[1]) == displayId) hp.moveTask(Integer.parseInt(task[0]), 0);
             mapsOnDash = false; dest = null;
-            RideLog.add("maps: back on the phone (navigation ended)");
             set("Waiting for navigation: start it in Google Maps");
             updatePhoneScreen();
         } catch (Exception e) { Log.w(TAG, "giveBack", e); }
@@ -428,7 +405,6 @@ public class DashService extends Service {
         return f;
     }
 
-    // ================================ the dash picture ================================
     private Bitmap wallpaper; private long wallpaperStamp = -1;
 
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
@@ -436,34 +412,101 @@ public class DashService extends Service {
         if (mapsOnDash && nav.active() && frame != null) {
             c.drawBitmap(frame, cropRect, dst, filter); 
             
-            // --- NEW: PREMIUM NATIVE UI HACK ---
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(0xFF0B1014); // Dark Tripper background color
-            c.drawRect(0, 0, OW, 125, p); // Covers the clunky Google Maps green banner
-            
-            if (nav.instruction != null && !nav.instruction.isEmpty()) {
-                p.setColor(0xFFFFFFFF); // White text
-                p.setTextSize(44);
-                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-                c.drawText(NavText.clean(nav.instruction), 24, 60, p);
-            }
-            if (nav.turnMeters > 0) {
-                p.setColor(0xFF3FB6A8); // Dash Nav Cyan Accent
-                p.setTextSize(34);
-                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
-                c.drawText("In " + nav.turnMeters + " meters", 24, 110, p);
-            }
-            // -----------------------------------
-            
+            // Allow the default background arrows/rider to draw on the right half map
             overlay.draw(c, nav);
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
+
+            // --- PREMIUM RE-STYLE LAYOUT OVERLAY ---
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            
+            // 1. Hide Google Green Banner
+            p.setColor(0xFF0B1014); 
+            c.drawRect(0, 0, OW, 80, p); 
+
+            // 2. Left Side Native Circular Panel
+            p.setColor(0xEE0B1014); // Dark semi-transparent
+            c.drawRect(0, 0, 160, OH, p); 
+
+            // 3. Bottom Status Bar Panel
+            c.drawRect(160, OH - 45, OW, OH, p); 
+
+            // Draw clean instruction text on the top right
+            if (nav.instruction != null && !nav.instruction.isEmpty()) {
+                p.setColor(0xFFFFFFFF);
+                p.setTextSize(34);
+                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+                c.drawText(NavText.clean(nav.instruction), 175, 55, p);
+            }
+
+            // --- PROGRESSIVE ARROW LOGIC ---
+            if (nav.turnMeters > 0) {
+                // Distance Text below arrow
+                p.setColor(0xFFFFFFFF);
+                p.setTextSize(30);
+                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+                p.setTextAlign(Paint.Align.CENTER);
+                c.drawText(nav.turnMeters + " m", 80, OH - 50, p);
+                p.setTextAlign(Paint.Align.LEFT);
+
+                // Build a dynamic geometric arrow
+                Path arr = new Path();
+                boolean isRight = nav.kind != null && nav.kind.contains("right");
+                boolean isLeft = nav.kind != null && nav.kind.contains("left");
+
+                arr.moveTo(80, 80);  // Tip
+                arr.lineTo(125, 125); // Right flap
+                arr.lineTo(100, 125); // Right inner
+                if (isRight) {
+                    arr.lineTo(100, 175); arr.lineTo(135, 175); arr.lineTo(135, 205);
+                    arr.lineTo(60, 205); arr.lineTo(60, 125);
+                } else if (isLeft) {
+                    arr.lineTo(100, 125); arr.lineTo(100, 205); arr.lineTo(25, 205);
+                    arr.lineTo(25, 175); arr.lineTo(60, 175); arr.lineTo(60, 125);
+                } else { // Straight
+                    arr.lineTo(100, 205); arr.lineTo(60, 205); arr.lineTo(60, 125);
+                }
+                arr.lineTo(35, 125); // Left inner
+                arr.close();
+
+                // Draw Background Arrow (Dim Muted Gray)
+                p.setColor(0xFF33404D);
+                c.drawPath(arr, p);
+
+                // Calculate progressive fill (lights up in parts as distance drops)
+                float fillRatio = 1.0f;
+                if (nav.turnMeters > 300) fillRatio = 0.1f;
+                else if (nav.turnMeters <= 20) fillRatio = 1.0f;
+                else fillRatio = 1.0f - ((nav.turnMeters - 20f) / 280f); 
+
+                c.save();
+                // Clip the arrow based on fill ratio
+                float clipY = 210f - (140f * fillRatio);
+                c.clipRect(0, clipY, 160, 220);
+                p.setColor(0xFF3FB6A8); // Dash Nav Cyan Accent
+                c.drawPath(arr, p);
+                c.restore();
+            }
+
+            // --- BOTTOM NOTIFICATION POPUP ---
+            if (SystemClock.elapsedRealtime() - notifTime < 8000) { 
+                p.setColor(0xEE0B1014); 
+                c.drawRoundRect(170, OH - 140, OW - 10, OH - 10, 16, 16, p);
+                
+                p.setColor(0xFF3FB6A8); // Cyan Accent
+                p.setTextSize(30);
+                c.drawText(notifTitle, 190, OH - 95, p);
+                
+                p.setColor(0xFFFFFFFF); // White Message
+                p.setTextSize(26);
+                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
+                c.drawText(notifText, 190, OH - 45, p);
+            }
         }
         else overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
         overlay.drawUi(c, menuOpen ? MENU : null, menuSel, badgeText(), hintText());
     }
 
     static String clock() { return new SimpleDateFormat("h:mm a", Locale.US).format(new Date()); }
-
     private Bitmap wallpaper() {
         if (!settings.wallpaper()) return null;
         File f = new File(getFilesDir(), "wallpaper.png");
@@ -472,7 +515,6 @@ public class DashService extends Service {
         return wallpaper;
     }
 
-    // ================================ joystick ================================
     static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
     
@@ -495,7 +537,6 @@ public class DashService extends Service {
             case 0x13: return "RIGHT"; 
             case 0x14: return "LEFT"; 
             case 0x15: return "DOWN (alt)";
-            case 0x22: return "compass opened";
             default: return String.format(Locale.US, "code 0x%02X", code);
         }
     }
@@ -504,22 +545,19 @@ public class DashService extends Service {
         long now = SystemClock.elapsedRealtime();
         boolean isDir = code == RIGHT || code == LEFT || code == DOWN || code == 0x05 || code == 0x06;
         if (!isDir) return false;
-        if (lastDir != -1 && code != lastDir && now - lastDirAt < settings.ghostMs()) { Log.i(TAG, "joystick " + joyName(code) + " ignored (ghost)"); return true; }
+        if (lastDir != -1 && code != lastDir && now - lastDirAt < settings.ghostMs()) return true; 
         lastDir = code; lastDirAt = now;
         return false;
     }
 
     private void button(int code) {
         lastJoystick = joyName(code) + " · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-        RideLog.add(String.format(Locale.US, "joystick: 0x%02X %s · menu %s · call %d", code, joyName(code), menuOpen ? "open" : "closed", callPhase));
         IDashHelper hp = helper; if (hp == null) return;
-        
         if (ghost(code)) return;
         long now = SystemClock.elapsedRealtime();
 
-        // Himalayan 450 universal button mapping
-        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP); // Allow Up/Down directionals
-        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT); // Center or Right to select
+        boolean isDown = (code == 0x05 || code == 0x06 || code == DOWN || code == UP); 
+        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT); 
         boolean isClose = (code == LEFT || code == PREV);
 
         try {
@@ -542,25 +580,14 @@ public class DashService extends Service {
         IDashHelper hp = helper; menuOpen = false;
         try {
             switch (i) {
-                case 0: 
-                    applyLatencyMode((latencyMode + 1) % 3, true); 
-                    break;
-                case 1: 
-                    riderDark = !panelOff; 
-                    updatePhoneScreen(); 
-                    badge(riderDark ? "Phone screen off" : "Phone screen on"); 
-                    break;
-                case 2: 
-                    giveBack();
-                    running = false;
-                    break;
-                case 3: 
-                    break;
+                case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
+                case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
+                case 2: giveBack(); running = false; break;
+                case 3: break;
             }
         } catch (Exception ignored) {}
     }
 
-    // ================================ live data (once a second) ================================
     private void feedLoop() {
         while (running && !Thread.currentThread().isInterrupted()) {
             long t = SystemClock.elapsedRealtime();
@@ -643,16 +670,10 @@ public class DashService extends Service {
         if (phase == 2 && callPhase != 2) callStart = now;
         if (phase == 0) { caller = ""; names.clear(); }
         boolean changed = phase != callPhase;
-        if (changed) RideLog.add("call: " + (phase == 0 ? "ended" : phase == 1 ? "ringing" : "answered")
-                + " · dialer notification name: " + (b.getString("caller", "").isEmpty() ? "none" : looksLikeNumber(b.getString("caller", "")) ? "a number" : "yes")
-                + " · number from telephony: " + (b.getString("number", "").isEmpty() ? "none" : "yes")
-                + " · contacts permission: " + (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
-                + " · shown: " + (caller.isEmpty() ? "Unknown caller" : looksLikeNumber(caller) ? "a number" : "a name"));
         callPhase = phase;
         if (changed) updatePhoneScreen();
     }
 
-    // ================================ phone screen ================================
     private void updatePhoneScreen() {
         boolean dark = running && riderDark && callPhase == 0;
         if (dark != panelOff) panel(!dark);
@@ -684,7 +705,6 @@ public class DashService extends Service {
         if (!running || now - lastPowerAt < 1500) return;
         lastPowerAt = now;
         final boolean wasDark = panelOff;
-        RideLog.add("power: phone " + (wasDark ? "screen on requested" : "locked / screen off requested"));
         new Thread(() -> {
             IDashHelper hp = helper; if (hp == null) return;
             try { hp.key(224); } catch (RemoteException ignored) {}
@@ -694,7 +714,6 @@ public class DashService extends Service {
         }, "dash-power").start();
     }
 
-    // ================================ GPS ================================
     private android.location.LocationListener gps;
     private volatile long lastFix; private volatile int heading;
     private void startGps() {
@@ -711,12 +730,10 @@ public class DashService extends Service {
     private void fakeCall(String name) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("testcall", "Test call", NotificationManager.IMPORTANCE_LOW));
-        nm.notify(77, new Notification.Builder(this, "testcall").setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setContentTitle("Incoming call").setContentText(name).setCategory(Notification.CATEGORY_CALL).build());
+        nm.notify(77, new Notification.Builder(this, "testcall").setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle("Incoming call").setContentText(name).setCategory(Notification.CATEGORY_CALL).build());
         long now = System.currentTimeMillis();
         fakeRingUntil = now + 12_000; fakeCallUntil = now + 30_000;
         new Handler(Looper.getMainLooper()).postDelayed(() -> nm.cancel(77), 30_000);
-        Log.i(TAG, "fake call from " + name);
     }
 
     private void stopAll() {
@@ -725,6 +742,7 @@ public class DashService extends Service {
         if (screenOff != null) { try { unregisterReceiver(screenOff); } catch (Exception ignored) {} screenOff = null; }
         if (phoneDisplay != null) { getSystemService(DisplayManager.class).unregisterDisplayListener(phoneDisplay); phoneDisplay = null; }
         if (gps != null) { try { getSystemService(android.location.LocationManager.class).removeUpdates(gps); } catch (Exception ignored) {} gps = null; }
+        try { unregisterReceiver(notifReceiver); } catch (Exception ignored) {}
         try { if (helper != null) helper.release(); } catch (Exception ignored) {}
         try { Shizuku.unbindUserService(args, conn, true); } catch (Exception ignored) {}
         if (wake != null && wake.isHeld()) wake.release();
@@ -740,8 +758,6 @@ public class DashService extends Service {
             paintFrame(new Canvas(b), soft, nav, ov, new Paint(), new Rect(0, 0, OW, OH));
             File dir = getExternalFilesDir(null);
             try (FileOutputStream o = new FileOutputStream(new File(dir, "snap.png"))) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
-            if (BuildConfig.DEBUG && soft != null) try (FileOutputStream o = new FileOutputStream(new File(dir, "full.png"))) { soft.compress(Bitmap.CompressFormat.PNG, 100, o); }
-            Log.i(TAG, "frame: nav='" + nav.instruction + "' leftM=" + nav.leftM + " onDash=" + mapsOnDash + " fps=" + fps + " | " + linkStatus);
         } catch (Exception e) { Log.e(TAG, "snapshot", e); }
     }
 
@@ -756,9 +772,7 @@ public class DashService extends Service {
         nm.createNotificationChannel(new NotificationChannel("dash", "Dash connection", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, DashService.class).putExtra("stop", true), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, "dash").setSmallIcon(android.R.drawable.ic_menu_mapmode)
-                .setContentTitle("Dash Nav 2").setContentText(text).setOngoing(true).setContentIntent(open)
-                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
+        return new Notification.Builder(this, "dash").setSmallIcon(android.R.drawable.ic_menu_mapmode).setContentTitle("Dash Nav 2").setContentText(text).setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
     }
 
     final class Encoder {
@@ -814,9 +828,9 @@ public class DashService extends Service {
             };
         }
         int rateFor(int fps) {
-            if (latencyMode == 2) return Math.min(200_000, Math.max(95_000, fps * 20_000));   // Low latency
-            if (latencyMode == 1) return Math.min(350_000, Math.max(140_000, fps * 30_000));  // Balanced
-            return Math.min(600_000, Math.max(200_000, fps * 45_000));                        // High quality
+            if (latencyMode == 2) return Math.min(200_000, Math.max(95_000, fps * 20_000));
+            if (latencyMode == 1) return Math.min(350_000, Math.max(140_000, fps * 30_000));
+            return Math.min(600_000, Math.max(200_000, fps * 45_000));
         }
         void bitrate(int fps) { try { Bundle b = new Bundle(); b.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, rateFor(fps)); codec.setParameters(b); } catch (Exception ignored) {} }
         void keyframe() { try { Bundle b = new Bundle(); b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0); codec.setParameters(b); } catch (Exception ignored) {} }
