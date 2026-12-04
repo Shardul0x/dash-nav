@@ -114,11 +114,15 @@ final class Overlay {
 
     void drawUi(Canvas c, String[] menu, int sel, String badge, String hint) {
         if (menu != null) {
-            float y = 52, w = Math.min(290, 2 * halfChord(y + 6) - 10), rowH = 27, h = 32 + rowH * menu.length + 20, x = (W - w) / 2f;
+            int vis = Math.min(menu.length, 6), first = Math.max(0, Math.min(menu.length - vis, sel - vis + 1));   // scrolls with the selection
+            float y = 40, w = Math.min(290, 2 * halfChord(y + 6) - 10), rowH = 27, h = 32 + rowH * vis + 20, x = (W - w) / 2f;
             c.drawRoundRect(new RectF(x, y, x + w, y + h), 16, 16, menuBg);
             text(mint, bold, 13); c.drawText("Dash Nav", x + 16, y + 22, mint);
-            for (int i = 0; i < menu.length; i++) {
-                float ry = y + 32 + i * rowH;
+            mint.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(badge != null ? badge : (sel + 1) + "/" + menu.length, x + w - 16, y + 22, mint);   // count, or a confirmation such as the volume
+            mint.setTextAlign(Paint.Align.LEFT);
+            for (int k = 0; k < vis; k++) {
+                int i = first + k; float ry = y + 32 + k * rowH;
                 if (i == sel) c.drawRoundRect(new RectF(x + 8, ry, x + w - 8, ry + rowH - 4), 10, 10, menuSel);
                 text(white, i == sel ? bold : med, 15); c.drawText(menu[i], x + 18, ry + 19, white);
             }
