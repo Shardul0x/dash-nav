@@ -235,7 +235,7 @@ public class DashService extends Service {
             Overlay overlay = new Overlay();
             frameFilter = new Paint();
             frameFilter.setFilterBitmap(latencyMode == 0);
-            Rect dst = new Rect(0, 0, OW, OH); // Full canvas size for map
+            Rect dst = new Rect(0, 0, OW, OH); // Full canvas size to preserve aspect ratio
             Bitmap frame = null;
             while (running) {
                 long t0 = SystemClock.elapsedRealtime();
@@ -407,103 +407,129 @@ public class DashService extends Service {
 
     private Bitmap wallpaper; private long wallpaperStamp = -1;
 
+    // ---- Royal Enfield overlay resources (allocated once, never per frame) ----
+    private final Paint pBar = new Paint();
+    private final Paint pArrowDim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pArrowFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrowPath = new Path();
+    private boolean paintsReady;
+    static final float TURN_FULL_M = 500f; // arrow starts filling at this distance
+
+    private void initPaints() {
+        if (paintsReady) return;
+        pBar.setColor(0xF2080C10);
+        pArrowDim.setColor(0xFF2A343C);
+        pArrowDim.setStyle(Paint.Style.FILL);
+        pArrowFill.setColor(0xFF00E5FF);
+        pArrowFill.setStyle(Paint.Style.FILL);
+        pText.setColor(0xFFFFFFFF);
+        pText.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        paintsReady = true;
+    }
+
+    private void buildArrow(float x, float y, float s, boolean mirror) {
+        float[][] p = {{0.25f,1f},{0.25f,0.30f},{0.60f,0.30f},{0.60f,0.10f},{1f,0.40f},
+                       {0.60f,0.70f},{0.60f,0.50f},{0.45f,0.50f},{0.45f,1f}};
+        arrowPath.reset();
+        for (int i = 0; i < p.length; i++) {
+            float px = mirror ? 1f - p[i][0] : p[i][0];
+            float ax = x + px * s, ay = y + p[i][1] * s;
+            if (i == 0) arrowPath.moveTo(ax, ay); else arrowPath.lineTo(ax, ay);
+        }
+        arrowPath.close();
+    }
+
+    private void drawRideOverlay(Canvas c, NavState.Nav nav) {
+        initPaints();
+        final float topH = OH * 0.13f, botH = OH * 0.20f, leftW = OW * 0.26f;
+
+        // Bars + left panel (plain rects, no clipping)
+        c.drawRect(0, 0, OW, topH, pBar);
+        c.drawRect(0, OH - botH, OW, OH, pBar);
+        c.drawRect(0, topH, leftW, OH - botH, pBar);
+
+        // Progress: 0 = far, 1 = at the turn
+        float prog = nav.turnMeters < 0 ? 0f : 1f - Math.max(0f, Math.min(1f, nav.turnMeters / TURN_FULL_M));
+        boolean left = nav.kind != null && nav.kind.toLowerCase(Locale.US).contains("left");
+
+        // Arrow box centred in left panel
+        float panelH = OH - botH - topH;
+        float s = Math.min(leftW * 0.70f, panelH * 0.60f);
+        float ax = (leftW - s) / 2f, ay = topH + panelH * 0.10f;
+        buildArrow(ax, ay, s, left);
+        c.drawPath(arrowPath, pArrowDim);
+
+        // Progressive fill: rect clip, strictly scoped
+        if (prog > 0f) {
+            int sc = c.save();
+            try {
+                c.clipRect(ax, ay + s * (1f - prog), ax + s, ay + s);
+                c.drawPath(arrowPath, pArrowFill);
+            } finally {
+                c.restoreToCount(sc);
+            }
+        }
+
+        // Turn distance under arrow
+        pText.setTextAlign(Paint.Align.CENTER);
+        pText.setTextSize(panelH * 0.14f);
+        String d = nav.turnMeters < 0 ? "" : (nav.turnMeters >= 1000
+                ? String.format(Locale.US, "%.1f km", nav.turnMeters / 1000f)
+                : nav.turnMeters + " m");
+        c.drawText(d, leftW / 2f, topH + panelH * 0.93f, pText);
+
+        // Top bar: street
+        pText.setTextAlign(Paint.Align.LEFT);
+        pText.setTextSize(topH * 0.55f);
+        String street = !nav.street.isEmpty() ? nav.street : NavText.clean(nav.instruction);
+        c.drawText(street == null ? "" : street, 16, topH * 0.72f, pText);
+
+        // Bottom bar: ETA | remaining | speed
+        String eta = NavText.hhmm(nav.arrive);
+        String etaS = eta == null ? "--:--" : eta.substring(0, 2) + ":" + eta.substring(2);
+        String rem = nav.leftM >= 0 ? String.format(Locale.US, "%.1f km", nav.leftM / 1000f) : "--";
+        pText.setTextSize(botH * 0.42f);
+        float by = OH - botH * 0.32f;
+        c.drawText(etaS, 16, by, pText);
+        pText.setTextAlign(Paint.Align.CENTER);
+        c.drawText(rem, OW * 0.45f, by, pText);
+        pText.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(Math.round(speedKmh) + " km/h", OW - 16, by, pText);
+        pText.setTextAlign(Paint.Align.LEFT);
+    }
+
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
         if (mapsOnDash && nav.active() && frame != null) {
-            
-            // Draw map FULL SIZE underneath panels so aspect ratio is preserved
-            c.drawBitmap(frame, cropRect, dst, filter); 
-            
+
+            // Google Maps layer: cropRect -> dst, aspect ratio untouched
+            c.drawBitmap(frame, cropRect, dst, filter);
+
+            // Royal Enfield overlay
+            drawRideOverlay(c, nav);
+
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
 
-            // --- PREMIUM RE-STYLE LAYOUT OVERLAY ---
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            
-            // 1. Hide Google Green Banner (Top Panel)
-            p.setColor(0xFF0B1014); 
-            c.drawRect(0, 0, OW, 75, p); 
+            // Notification popup dynamically pushed right to clear leftW
+            if (SystemClock.elapsedRealtime() - notifTime < 8000) {
+                float leftW = OW * 0.26f;
+                Paint pNotif = new Paint(Paint.ANTI_ALIAS_FLAG);
+                pNotif.setColor(0xEE0B1014);
+                c.drawRoundRect(leftW + 10, OH - 150, OW - 10, OH - 45, 16, 16, pNotif);
 
-            // 2. Left Side Native Circular Panel
-            p.setColor(0xEE0B1014); // Dark semi-transparent
-            c.drawRect(0, 0, 160, OH, p); 
+                pNotif.setColor(0xFF3FB6A8);
+                pNotif.setTextSize(30);
+                c.drawText(notifTitle == null ? "" : notifTitle, leftW + 30, OH - 110, pNotif);
 
-            // 3. Bottom Status Bar Panel
-            c.drawRect(160, OH - 40, OW, OH, p); 
-
-            // Turn instruction text on the top right
-            if (nav.instruction != null && !nav.instruction.isEmpty()) {
-                p.setColor(0xFFFFFFFF);
-                p.setTextSize(34);
-                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-                c.drawText(NavText.clean(nav.instruction), 170, 50, p);
+                pNotif.setColor(0xFFFFFFFF);
+                pNotif.setTextSize(26);
+                pNotif.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
+                c.drawText(notifText == null ? "" : notifText, leftW + 30, OH - 70, pNotif);
             }
-
-            // --- PROGRESSIVE ARROW LOGIC (ON LEFT PANEL) ---
-            if (nav.turnMeters > 0) {
-                // Distance Text below arrow
-                p.setColor(0xFFFFFFFF);
-                p.setTextSize(30);
-                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-                p.setTextAlign(Paint.Align.CENTER);
-                c.drawText(nav.turnMeters + " m", 80, OH - 60, p);
-                p.setTextAlign(Paint.Align.LEFT);
-
-                // Build a dynamic geometric arrow bounded inside X: 0-160
-                Path arr = new Path();
-                boolean isRight = nav.kind != null && nav.kind.contains("right");
-                boolean isLeft = nav.kind != null && nav.kind.contains("left");
-
-                arr.moveTo(80, 80); 
-                arr.lineTo(125, 125); 
-                arr.lineTo(100, 125); 
-                if (isRight) {
-                    arr.lineTo(100, 175); arr.lineTo(135, 175); arr.lineTo(135, 205);
-                    arr.lineTo(60, 205); arr.lineTo(60, 125);
-                } else if (isLeft) {
-                    arr.lineTo(100, 125); arr.lineTo(100, 205); arr.lineTo(25, 205);
-                    arr.lineTo(25, 175); arr.lineTo(60, 175); arr.lineTo(60, 125);
-                } else { 
-                    arr.lineTo(100, 205); arr.lineTo(60, 205); arr.lineTo(60, 125);
-                }
-                arr.lineTo(35, 125); 
-                arr.close();
-
-                // Draw Background Arrow (Dim Muted Gray)
-                p.setColor(0xFF33404D);
-                c.drawPath(arr, p);
-
-                // Calculate progressive fill (lights up in parts as distance drops)
-                float fillRatio = 1.0f;
-                if (nav.turnMeters > 300) fillRatio = 0.1f;
-                else if (nav.turnMeters <= 20) fillRatio = 1.0f;
-                else fillRatio = 1.0f - ((nav.turnMeters - 20f) / 280f); 
-
-                c.save();
-                // Clip the arrow based on fill ratio
-                float clipY = 210f - (140f * fillRatio);
-                c.clipRect(0, clipY, 160, 220);
-                p.setColor(0xFF3FB6A8); // Dash Nav Cyan Accent
-                c.drawPath(arr, p);
-                c.restore();
-            }
-
-            // --- BOTTOM NOTIFICATION POPUP ---
-            if (SystemClock.elapsedRealtime() - notifTime < 8000) { 
-                p.setColor(0xEE0B1014); 
-                // Popup sits just above the bottom panel
-                c.drawRoundRect(170, OH - 150, OW - 20, OH - 45, 16, 16, p);
-                
-                p.setColor(0xFF3FB6A8); // Cyan Accent
-                p.setTextSize(30);
-                c.drawText(notifTitle, 190, OH - 110, p);
-                
-                p.setColor(0xFFFFFFFF); // White Message
-                p.setTextSize(26);
-                p.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
-                c.drawText(notifText, 190, OH - 70, p);
-            }
+        } else {
+            overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
         }
-        else overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
         overlay.drawUi(c, menuOpen ? MENU : null, menuSel, badgeText(), hintText());
     }
 
