@@ -235,7 +235,7 @@ public class DashService extends Service {
             Overlay overlay = new Overlay();
             frameFilter = new Paint();
             frameFilter.setFilterBitmap(latencyMode == 0);
-            Rect dst = new Rect(0, 0, OW, OH); // Full canvas size to preserve aspect ratio
+            Rect dst = new Rect(0, 0, OW, OH);
             Bitmap frame = null;
             while (running) {
                 long t0 = SystemClock.elapsedRealtime();
@@ -405,127 +405,116 @@ public class DashService extends Service {
         return f;
     }
 
-    private Bitmap wallpaper; private long wallpaperStamp = -1;
-
-    // ---- Royal Enfield overlay resources (allocated once, never per frame) ----
+    // ---- Royal Enfield overlay (all allocated once) ----
     private final Paint pBar = new Paint();
+    private final Paint pDisc = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pRing = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pArrowDim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pArrowFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path arrowPath = new Path();
+    private final Paint pNotifBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pNotifT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pNotifB = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrowR = new Path(), arrowL = new Path();
     private boolean paintsReady;
-    static final float TURN_FULL_M = 500f; // arrow starts filling at this distance
+    private int cachedMeters = Integer.MIN_VALUE;
+    private String cachedDist = "";
+    private Bitmap wallpaper; private long wallpaperStamp = -1;
+
+    static final float TURN_FULL_M = 400f; // arrow starts filling here
+    static final float TOP_BAR = 0.04f;    // fraction of OH; set 0 to remove
+    
+    // Turn circle geometry (fractions of canvas)
+    static final float C_R = 0.22f, C_X = 0.20f, C_Y = 0.40f;
 
     private void initPaints() {
         if (paintsReady) return;
-        pBar.setColor(0xF2080C10);
-        pArrowDim.setColor(0xFF2A343C);
-        pArrowDim.setStyle(Paint.Style.FILL);
-        pArrowFill.setColor(0xFF00E5FF);
-        pArrowFill.setStyle(Paint.Style.FILL);
+        pBar.setColor(0xFF080C10);
+        pDisc.setColor(0xE6080C10); pDisc.setStyle(Paint.Style.FILL);
+        pRing.setColor(0xFF3A464F); pRing.setStyle(Paint.Style.STROKE); pRing.setStrokeWidth(4f);
+        pArrowDim.setColor(0xFF3A464F); pArrowDim.setStyle(Paint.Style.FILL);
+        pArrowFill.setColor(0xFF00E5FF); pArrowFill.setStyle(Paint.Style.FILL);
         pText.setColor(0xFFFFFFFF);
         pText.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        pText.setTextAlign(Paint.Align.CENTER);
+        
+        pNotifBg.setColor(0xEE0B1014);
+        pNotifT.setColor(0xFF3FB6A8); pNotifT.setTextSize(30);
+        pNotifB.setColor(0xFFFFFFFF); pNotifB.setTextSize(26);
+
+        float r = OH * C_R, cx = OW * C_X, cy = OH * C_Y;
+        float s = r * 1.05f;
+        buildArrow(arrowR, cx - s / 2f, cy - s * 0.65f, s, false);
+        buildArrow(arrowL, cx - s / 2f, cy - s * 0.65f, s, true);
         paintsReady = true;
     }
 
-    private void buildArrow(float x, float y, float s, boolean mirror) {
+    private static void buildArrow(Path out, float x, float y, float s, boolean mirror) {
         float[][] p = {{0.25f,1f},{0.25f,0.30f},{0.60f,0.30f},{0.60f,0.10f},{1f,0.40f},
                        {0.60f,0.70f},{0.60f,0.50f},{0.45f,0.50f},{0.45f,1f}};
-        arrowPath.reset();
+        out.reset();
         for (int i = 0; i < p.length; i++) {
             float px = mirror ? 1f - p[i][0] : p[i][0];
             float ax = x + px * s, ay = y + p[i][1] * s;
-            if (i == 0) arrowPath.moveTo(ax, ay); else arrowPath.lineTo(ax, ay);
+            if (i == 0) out.moveTo(ax, ay); else out.lineTo(ax, ay);
         }
-        arrowPath.close();
+        out.close();
     }
 
     private void drawRideOverlay(Canvas c, NavState.Nav nav) {
         initPaints();
-        final float topH = OH * 0.13f, botH = OH * 0.20f, leftW = OW * 0.26f;
 
-        // Bars + left panel (plain rects, no clipping)
-        c.drawRect(0, 0, OW, topH, pBar);
-        c.drawRect(0, OH - botH, OW, OH, pBar);
-        c.drawRect(0, topH, leftW, OH - botH, pBar);
+        if (TOP_BAR > 0f) c.drawRect(0, 0, OW, OH * TOP_BAR, pBar);
 
-        // Progress: 0 = far, 1 = at the turn
-        float prog = nav.turnMeters < 0 ? 0f : 1f - Math.max(0f, Math.min(1f, nav.turnMeters / TURN_FULL_M));
+        final float r = OH * C_R, cx = OW * C_X, cy = OH * C_Y;
+        c.drawCircle(cx, cy, r, pDisc);
+        c.drawCircle(cx, cy, r, pRing);
+
+        boolean arrive = "arrive".equals(nav.kind);
+        float prog = nav.turnMeters > 0
+                ? 1f - Math.max(0f, Math.min(1f, nav.turnMeters / TURN_FULL_M))
+                : (arrive ? 1f : 0f);
         boolean left = nav.kind != null && nav.kind.toLowerCase(Locale.US).contains("left");
+        Path arrow = left ? arrowL : arrowR;
 
-        // Arrow box centred in left panel
-        float panelH = OH - botH - topH;
-        float s = Math.min(leftW * 0.70f, panelH * 0.60f);
-        float ax = (leftW - s) / 2f, ay = topH + panelH * 0.10f;
-        buildArrow(ax, ay, s, left);
-        c.drawPath(arrowPath, pArrowDim);
+        c.drawPath(arrow, pArrowDim);
 
-        // Progressive fill: rect clip, strictly scoped
         if (prog > 0f) {
+            float s = r * 1.05f, ax = cx - s / 2f, ay = cy - s * 0.65f;
             int sc = c.save();
             try {
                 c.clipRect(ax, ay + s * (1f - prog), ax + s, ay + s);
-                c.drawPath(arrowPath, pArrowFill);
+                c.drawPath(arrow, pArrowFill);
             } finally {
                 c.restoreToCount(sc);
             }
         }
 
-        // Turn distance under arrow
-        pText.setTextAlign(Paint.Align.CENTER);
-        pText.setTextSize(panelH * 0.14f);
-        String d = nav.turnMeters < 0 ? "" : (nav.turnMeters >= 1000
-                ? String.format(Locale.US, "%.1f km", nav.turnMeters / 1000f)
-                : nav.turnMeters + " m");
-        c.drawText(d, leftW / 2f, topH + panelH * 0.93f, pText);
-
-        // Top bar: street
-        pText.setTextAlign(Paint.Align.LEFT);
-        pText.setTextSize(topH * 0.55f);
-        String street = !nav.street.isEmpty() ? nav.street : NavText.clean(nav.instruction);
-        c.drawText(street == null ? "" : street, 16, topH * 0.72f, pText);
-
-        // Bottom bar: ETA | remaining | speed
-        String eta = NavText.hhmm(nav.arrive);
-        String etaS = eta == null ? "--:--" : eta.substring(0, 2) + ":" + eta.substring(2);
-        String rem = nav.leftM >= 0 ? String.format(Locale.US, "%.1f km", nav.leftM / 1000f) : "--";
-        pText.setTextSize(botH * 0.42f);
-        float by = OH - botH * 0.32f;
-        c.drawText(etaS, 16, by, pText);
-        pText.setTextAlign(Paint.Align.CENTER);
-        c.drawText(rem, OW * 0.45f, by, pText);
-        pText.setTextAlign(Paint.Align.RIGHT);
-        c.drawText(Math.round(speedKmh) + " km/h", OW - 16, by, pText);
-        pText.setTextAlign(Paint.Align.LEFT);
+        if (nav.turnMeters > 0) {
+            if (nav.turnMeters != cachedMeters) {
+                cachedMeters = nav.turnMeters;
+                cachedDist = nav.turnMeters >= 1000
+                        ? String.format(Locale.US, "%.1f km", nav.turnMeters / 1000f)
+                        : nav.turnMeters + " m";
+            }
+            pText.setTextSize(r * 0.30f);
+            c.drawText(cachedDist, cx, cy + r * 0.80f, pText);
+        }
     }
 
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
         if (mapsOnDash && nav.active() && frame != null) {
-
-            // Google Maps layer: cropRect -> dst, aspect ratio untouched
             c.drawBitmap(frame, cropRect, dst, filter);
-
-            // Royal Enfield overlay
             drawRideOverlay(c, nav);
 
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
 
-            // Notification popup dynamically pushed right to clear leftW
             if (SystemClock.elapsedRealtime() - notifTime < 8000) {
-                float leftW = OW * 0.26f;
-                Paint pNotif = new Paint(Paint.ANTI_ALIAS_FLAG);
-                pNotif.setColor(0xEE0B1014);
-                c.drawRoundRect(leftW + 10, OH - 150, OW - 10, OH - 45, 16, 16, pNotif);
-
-                pNotif.setColor(0xFF3FB6A8);
-                pNotif.setTextSize(30);
-                c.drawText(notifTitle == null ? "" : notifTitle, leftW + 30, OH - 110, pNotif);
-
-                pNotif.setColor(0xFFFFFFFF);
-                pNotif.setTextSize(26);
-                pNotif.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
-                c.drawText(notifText == null ? "" : notifText, leftW + 30, OH - 70, pNotif);
+                // Moved slightly right to clear the circular panel
+                c.drawRoundRect(200, OH - 150, OW - 20, OH - 45, 16, 16, pNotifBg);
+                c.drawText(notifTitle == null ? "" : notifTitle, 350, OH - 110, pNotifT);
+                c.drawText(notifText == null ? "" : notifText, 350, OH - 70, pNotifB);
             }
         } else {
             overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
