@@ -157,10 +157,10 @@ public class MainActivity extends Activity {
         col.addView(section("Joystick on the dash"));
         col.addView(text("While the dash shows the Dash Nav picture:\n"
                 + "•  Joystick center press / left: exit navigation and maps\n"
-                + "•  Down, Down: menu (play / pause, next, previous, phone screen on/off, Map: Quality / Latency)\n"
-                + "•  In the menu: Down = next row, Right = select, Left = close\n"
+                + "•  Music playing: Right = next song, Up = volume up, Down = volume down (Down, Down quickly = menu)\n"
+                + "•  Menu (play / pause, next, previous, volume, phone screen, popups, map quality): Down = next row, Up = previous row, Right = select, Left = close\n"
                 + "•  Incoming call: Up = answer, Down = reject. In a call: Down = hang up\n"
-                + "•  The dash's own music player: Right / Left = next / previous track\n"
+                + "•  The dash's own music player: Right / Left = next / previous song\n"
                 + "Everything else (switching the dash between navigation and music, centre press) is the dash's own.", 13, MUTED, false));
         joy = text("", 13, INK, false); joy.setPadding(0, dp(8), 0, 0); col.addView(joy);
 
