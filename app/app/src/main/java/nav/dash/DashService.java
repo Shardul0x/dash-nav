@@ -121,7 +121,8 @@ public class DashService extends Service {
     private DashLink link;
     private Encoder enc;
     private Paint frameFilter;
-    private PowerManager.WakeLock wake;
+    private PowerManager.WakeLock wake, cpuWake;
+    private android.net.wifi.WifiManager.WifiLock wifiLock;
     private String dest; private int seconds;
     private Settings settings;
 
@@ -144,6 +145,8 @@ public class DashService extends Service {
         try { Encoder e = enc; if (e != null && e.current() != null) e.current().finish(); } catch (Exception ignored) {}
         RideLog.stop();
         if (wake != null && wake.isHeld()) wake.release();
+        if (cpuWake != null && cpuWake.isHeld()) cpuWake.release();
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         super.onDestroy();
     }
 
@@ -194,6 +197,16 @@ public class DashService extends Service {
 
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "dashnav:ride");
         wake.acquire(12 * 60 * 60 * 1000L);
+        // the screen lock above doesn't survive the power button: keep CPU + Wi-Fi up so the dash link keeps streaming
+        cpuWake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dashnav:cpu");
+        cpuWake.setReferenceCounted(false); cpuWake.acquire(12 * 60 * 60 * 1000L);
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                @SuppressWarnings("deprecation") int mode = android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "dashnav:wifi"); wifiLock.setReferenceCounted(false); wifiLock.acquire();
+            }
+        } catch (Exception e) { Log.w(TAG, "wifi lock", e); }
 
         RideLog.start(this);
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
@@ -223,6 +236,7 @@ public class DashService extends Service {
                 HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
         long lastSnap = 0, lastAdapt = 0, start = SystemClock.elapsedRealtime(), sentAtAdapt = 0, ackedAtAdapt = 0;
         long videoAt = SystemClock.elapsedRealtime();
+        long lastNewImg = SystemClock.elapsedRealtime(), lastKick = 0;
         long lastStat = 0, sentAtStat = 0, bytesAtStat = 0, keysAtStat = 0, ackFAtStat = 0, ackKAtStat = 0, lastBlackCheck = 0;
         RideVideo video = null;
         Image held = null;
@@ -269,7 +283,7 @@ public class DashService extends Service {
                     HardwareBuffer hb = img.getHardwareBuffer();
                     Bitmap b = hb == null ? null : Bitmap.wrapHardwareBuffer(hb, null);
                     if (hb != null) hb.close();
-                    if (b != null) { if (held != null) held.close(); held = img; frame = b; } else img.close();
+                    if (b != null) { if (held != null) held.close(); held = img; frame = b; lastNewImg = t0; } else img.close();
                 }
                 NavState.Nav nav = NavState.current;
                 if (menuOpen && t0 - menuAt > 10_000) menuOpen = false;
@@ -285,6 +299,11 @@ public class DashService extends Service {
                 if (MainActivity.visible && t0 - lastSnap > 3_000) { snapshot(frame, overlay, nav); lastSnap = t0; }
                 if (video != null && t0 - videoAt > (BuildConfig.DEBUG ? 60_000 : 5 * 60_000)) { enc.rotate(new RideVideo(this)); videoAt = t0; }
                 if (mapsOnDash && t0 - lastBlackCheck >= 2_000) { lastBlackCheck = t0; checkMapsDrawing(frame, t0); }
+                if (mapsOnDash && nav.active() && t0 - lastNewImg > 12_000 && t0 - lastKick > 12_000) {   // frozen picture
+                    lastKick = t0; RideLog.add("maps: no new frames for 12 s, bringing it back");
+                    IDashHelper hk = helper; if (hk != null) resumeMaps(hk);
+                    Encoder ek = enc; if (ek != null) ek.keyframe();
+                }
                 DashLink l = link;
                 if (l != null && l.streaming() && t0 - lastAdapt > 3_000) {
                     long sent = v.frames, acked = l.acksKey + l.acksFrame;
@@ -416,10 +435,17 @@ public class DashService extends Service {
         finally { movingMaps = false; }
     }
 
+    private volatile String lastEtaState = "";
+
     private DashProtocol.NavFields navFields() {
         NavState.Nav n = NavState.current;
         DashProtocol.NavFields f = new DashProtocol.NavFields();
         if (!n.active() || !mapsOnDash) { f.title = "Dash Nav 2"; f.etaHHMM = new SimpleDateFormat("HHmm", Locale.US).format(new Date()); return f; }
+        String etaState = n.arrive + "|" + (n.leftM >= 0);
+        if (!etaState.equals(lastEtaState)) {
+            lastEtaState = etaState;
+            RideLog.add("band: arrival '" + n.arrive + "', remaining " + (n.leftM >= 0 ? String.format(Locale.US, "%.1f km", n.leftM / 1000.0) : "unknown"));
+        }
         f.title = !n.street.isEmpty() ? n.street : NavText.clean(n.instruction);
         if (n.leftM >= 0) { f.totalDist = (int) Math.min(0xFFFF, Math.round(n.leftM / 100.0)); f.totalUnit = DashProtocol.UNIT_KM_TENTHS; }
         f.etaHHMM = NavText.hhmm(n.arrive);
@@ -721,7 +747,8 @@ public class DashService extends Service {
     private void button(int code) {
         lastJoystick = joyName(code) + " · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         IDashHelper hp = helper; if (hp == null) return;
-        if (ghost(code)) return;
+        RideLog.add("joystick " + joyName(code));
+        if (ghost(code)) { RideLog.add("joystick ignored as ghost press"); return; }
         long now = SystemClock.elapsedRealtime();
 
         boolean isUp = (code == UP);                         // README: incoming call, Up = answer
@@ -734,18 +761,26 @@ public class DashService extends Service {
             else if (callPhase != 0 && (isDown || code == CALL_DOWN)) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
             else if (menuOpen) {
                 menuAt = now;
-                if (isDown || isUp) menuSel = (menuSel + 1) % MENU.length;
+                badge(joyName(code));                                  // shows which button arrived (menu header)
+                if (isDown) menuSel = (menuSel + 1) % MENU.length;
+                else if (isUp) menuSel = (menuSel + MENU.length - 1) % MENU.length;
                 else if (isSelect) menuAction(menuSel);
                 else if (isClose) menuOpen = false;
-            } else if (code == NEXT) { hp.mediaAction(1); badge("Next song");
+            // base screen (no menu): music keys work directly
+            } else if (code == NEXT || (code == RIGHT && musicOn())) { hp.mediaAction(1); badge("Next song");
             } else if (code == PREV) { hp.mediaAction(2); badge("Previous song");
+            } else if (isUp && musicOn()) { volume(+1);
             } else if (isDown) {
-                if (now - lastDownAt < 2500) { menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
-                else { lastDownAt = now; hintUntil = now + 2500; }
+                if (now - lastDownAt < 2500) { ui.removeCallbacks(volDownLater); menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
+                else { lastDownAt = now; hintUntil = now + 2500; if (musicOn()) ui.postDelayed(volDownLater, 600); }   // single Down = volume down, Down,Down = menu
             }
             if (!menuOpen && badgeText() == null && hintText() == null) badge("Joystick: " + joyName(code));
         } catch (RemoteException ignored) {}
     }
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable volDownLater = () -> volume(-1);
+    private boolean musicOn() { return music != null; }
 
     private void volume(int dir) {
         android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
@@ -830,7 +865,14 @@ public class DashService extends Service {
         } else {
             l.setCaller(null);
             DashProtocol.Media m = music;
-            l.setMedia(m == null ? null : new DashProtocol.Media(m.title, time, time, m.playing));
+            String sub = time;
+            NavState.Nav n = NavState.current;
+            String hh = mapsOnDash && n.active() ? NavText.hhmm(n.arrive) : null;
+            if (hh != null) {                         // the music widget hides the route card, so put the ETA on its second line
+                int h = Integer.parseInt(hh.substring(0, 2)), mi = Integer.parseInt(hh.substring(2));
+                sub = String.format(Locale.US, "ETA %d:%02d %s", h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
+            }
+            l.setMedia(m == null ? null : new DashProtocol.Media(m.title, sub, sub, m.playing));
         }
     }
 
@@ -911,6 +953,11 @@ public class DashService extends Service {
             SystemClock.sleep(300);
             if (wasDark) { riderDark = false; panelOff = false; }
             else { riderDark = true; updatePhoneScreen(); }
+            RideLog.add("power button: " + (wasDark ? "panel back on" : "panel off, phone kept awake"));
+            SystemClock.sleep(700);
+            IDashHelper h2 = helper;
+            if (h2 != null && mapsOnDash) resumeMaps(h2);          // Maps may have been paused while the screen was off
+            Encoder e2 = enc; if (e2 != null) e2.keyframe();
         }, "dash-power").start();
     }
 
@@ -984,6 +1031,8 @@ public class DashService extends Service {
         try { if (helper != null) helper.release(); } catch (Exception ignored) {}
         try { Shizuku.unbindUserService(args, conn, true); } catch (Exception ignored) {}
         if (wake != null && wake.isHeld()) wake.release();
+        if (cpuWake != null && cpuWake.isHeld()) cpuWake.release();
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
     }
 
