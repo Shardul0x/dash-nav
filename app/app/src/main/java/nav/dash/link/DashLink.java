@@ -209,7 +209,14 @@ public final class DashLink {
             @Override public void onLost(Network n) {
                 Log.w(TAG, "dash Wi-Fi lost");
                 network = null; closeSockets();
-                if (wanted) set(State.WIFI, "dash Wi-Fi lost (bike off?): reconnecting…");
+                if (!wanted || wifiCb != this) return;
+                set(State.WIFI, "dash Wi-Fi lost (bike off?): reconnecting…");
+                // Android does not serve a WifiNetworkSpecifier request again once its link has dropped
+                // (the logs show endless "no answer from the dash" with no new join), so ask afresh.
+                final ConnectivityManager.NetworkCallback old = wifiCb;
+                wifiCb = null;
+                try { cm().unregisterNetworkCallback(old); } catch (Exception ignored) {}
+                new Thread(() -> { sleep(1000); if (wanted && network == null) joinWifi(); }, "dash-wifi-rejoin").start();
             }
             @Override public void onUnavailable() {
                 long took = System.currentTimeMillis() - requestedAt;
@@ -259,6 +266,7 @@ public final class DashLink {
         int backoff = 2000;
         while (wanted && !Thread.currentThread().isInterrupted()) {
             try {
+                if (!cfg.testMode && network == null) { sleep(500); continue; }   // no dash Wi-Fi yet: wait, don't send into the void
                 openSockets();
                 set(State.CONNECTING, "talking to the dash");
                 modulus = exponent = null; keySent = authed = false; authAttempts = 0; lastRxMs = 0; firstAckMs = 0;
