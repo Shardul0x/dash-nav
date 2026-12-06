@@ -60,7 +60,7 @@ public class DashService extends Service {
     }
 
     static final int OW = Overlay.W, OH = Overlay.H;
-    static final int FPS_MIN = 4, FPS_START = 6, FPS_MAX = 12;
+    static final int FPS_MIN = 4, FPS_START = 6, FPS_MAX = 12, FPS_NOACK = 8;   // NOACK: dash that never acknowledges frames
     static final String MAPS = NavState.MAPS;
 
     static volatile String status = "Ready", linkStatus = "", detail = "", lastJoystick = "";
@@ -236,7 +236,7 @@ public class DashService extends Service {
                 HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
         long lastSnap = 0, lastAdapt = 0, start = SystemClock.elapsedRealtime(), sentAtAdapt = 0, ackedAtAdapt = 0;
         long videoAt = SystemClock.elapsedRealtime();
-        long lastNewImg = SystemClock.elapsedRealtime(), lastKick = 0;
+        long lastNewImg = SystemClock.elapsedRealtime(), lastKick = 0; int noAck = 0;
         long lastStat = 0, sentAtStat = 0, bytesAtStat = 0, keysAtStat = 0, ackFAtStat = 0, ackKAtStat = 0, lastBlackCheck = 0;
         RideVideo video = null;
         Image held = null;
@@ -310,7 +310,11 @@ public class DashService extends Service {
                     long ds = sent - sentAtAdapt, da = acked - ackedAtAdapt;
                     if (lastAdapt > 0 && ds > 0 && acked > 0) {
                         double ratio = (double) da / ds; int before = fps;
-                        if (ratio >= 0.92 && fps < FPS_MAX) fps++;
+                        noAck = da == 0 ? noAck + 1 : 0;
+                        // your logs: 0 of 12 frames acknowledged in every window while the map is shown fine,
+                        // which pinned the rate to the 4 fps minimum and the bitrate to its floor (blocky, laggy map)
+                        if (noAck >= 2) fps = FPS_NOACK;
+                        else if (ratio >= 0.92 && fps < FPS_MAX) fps++;
                         else if (ratio < 0.75 && fps > FPS_MIN) fps = Math.max(FPS_MIN, fps - 2);
                         if (fps != before) enc.bitrate(fps);
                         detail = String.format(Locale.US, "%d fps (%s) · %d/%d acked", fps, latencyLabel(latencyMode), da, ds);
