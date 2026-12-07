@@ -209,6 +209,14 @@ public class DashService extends Service {
         } catch (Exception e) { Log.w(TAG, "wifi lock", e); }
 
         RideLog.start(this);
+        // if the app dies, say why in the ride log (the last log just stopped after one second)
+        final Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            RideLog.add("CRASH in " + t.getName() + ": " + e);
+            StackTraceElement[] st = e.getStackTrace();
+            for (int i = 0; i < Math.min(8, st.length); i++) RideLog.add("    at " + st[i]);
+            if (prevHandler != null) prevHandler.uncaughtException(t, e);
+        });
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
         Shizuku.bindUserService(args, conn);
         watchPowerButton();
