@@ -111,6 +111,12 @@ public final class DashLink {
     /** Phone GPS state + heading for the dash's status icons and its compass view. */
     public void setGps(boolean fix, int headingDeg) { gpsFix = fix; heading = headingDeg; }
     public void setMedia(DashProtocol.Media m) { media = m; }
+    private volatile byte[] art; private volatile boolean artDirty; private String artTitle;
+    /** Cover for the music widget (75x75 JPEG); null = none. Sent once per track and again after a reconnect. */
+    public void setArt(byte[] jpeg) {
+        if (java.util.Arrays.equals(jpeg, art)) return;
+        art = jpeg; artDirty = jpeg != null;
+    }
     static final String NET_BLOCKED = "Android is blocking Dash Nav's network. App info → Mobile data & Wi-Fi → allow network access";
 
     public DashLink(Context ctx, Config cfg, Supplier<DashProtocol.NavFields> nav, Listener listener) {
@@ -287,7 +293,7 @@ public final class DashLink {
                         : "the dash didn't accept the handshake (check the dash Wi-Fi name)");
 
                 enterNav();
-                mediaKey = null; callShown = false;               // fresh dash session: resend music/call state
+                mediaKey = null; callShown = false; artTitle = null;   // fresh dash session: resend music/call state
                 send(DashProtocol.projectionFrame()); sleep(60);   // projection on first, then video (keyframe first)
                 set(State.STREAMING, "streaming to the dash");
                 backoff = 2000;
@@ -328,9 +334,16 @@ public final class DashLink {
             if (mediaKey != null) { send(DashProtocol.musicActive(false)); mediaKey = null; }
             return;
         }
-        if (m.key().equals(mediaKey) && now - mediaSentAt < 5000) return;
-        send(DashProtocol.musicActive(true)); send(DashProtocol.musicPlaying(m.playing)); send(DashProtocol.nowPlaying(m));
-        mediaKey = m.key(); mediaSentAt = now;
+        if (!(m.key().equals(mediaKey) && now - mediaSentAt < 5000)) {
+            send(DashProtocol.musicActive(true)); send(DashProtocol.musicPlaying(m.playing)); send(DashProtocol.nowPlaying(m));
+            mediaKey = m.key(); mediaSentAt = now;
+        }
+        if (!m.title.equals(artTitle)) { artTitle = m.title; artDirty = art != null; }   // new track: art follows the text
+        byte[] a = art;
+        if (a != null && artDirty) {
+            artDirty = false;
+            for (byte[] p : DashProtocol.albumArt(a)) { send(p); sleep(10); }
+        }
     }
 
     private void enterNav() {
