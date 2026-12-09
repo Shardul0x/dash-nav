@@ -181,14 +181,42 @@ public final class DashProtocol {
         }
         String key() { return title + "\u0000" + album + "\u0000" + artist + "\u0000" + playing; }
     }
+    /**
+     * Album art for the music widget (TLV 05 40). Image: 75x75 JPEG, quality 50. Sent in 1000-byte chunks:
+     *   first : [00][total length, 2 bytes][first up to 1000 bytes]
+     *   middle: [chunk index][1000 bytes]
+     *   last  : [FF][remaining bytes]          (a one-chunk image is followed by a bare [FF] end marker)
+     * Send once per track change, ~10 ms apart.
+     */
+    public static java.util.List<byte[]> albumArt(byte[] jpeg) {
+        java.util.List<byte[]> out = new java.util.ArrayList<>();
+        int n = jpeg.length, chunks = Math.max(1, (n + 999) / 1000);
+        ByteArrayOutputStream v = new ByteArrayOutputStream();
+        int first = Math.min(1000, n);
+        v.write(0); v.write((n >> 8) & 0xFF); v.write(n & 0xFF); v.write(jpeg, 0, first);
+        out.add(build(tlv(0x05, 0x40, v.toByteArray())));
+        if (chunks == 1) { out.add(build(tlv(0x05, 0x40, 0xFF))); return out; }
+        for (int i = 1; i < chunks; i++) {
+            int off = i * 1000, len = Math.min(1000, n - off);
+            byte[] val = new byte[len + 1];
+            val[0] = (byte) (i == chunks - 1 ? 0xFF : i);
+            System.arraycopy(jpeg, off, val, 1, len);
+            out.add(build(tlv(0x05, 0x40, val)));
+        }
+        return out;
+    }
+
     /** Music widget on/off (the dash shows now-playing only while this is on). */
     public static byte[] musicActive(boolean on) { return build(tlv(0x05, 0x17, on ? 0x55 : 0xAA)); }
     public static byte[] musicPlaying(boolean playing) { return build(tlv(0x05, 0x19, playing ? 0x55 : 0xAA)); }
-    /** Now playing: title \0 album \0 artist, 19 single-byte chars each (the dash font is single-byte). */
+    /**
+     * Now playing: album \0 title \0 artist, 19 single-byte chars each (the dash font is single-byte).
+     * Field order taken from the official Royal Enfield app (its sender writes album first, then the title).
+     */
     public static byte[] nowPlaying(Media m) {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
-        byte[] t = field(m.title), a = field(m.album), r = field(m.artist);
-        o.write(t, 0, t.length); o.write(0); o.write(a, 0, a.length); o.write(0); o.write(r, 0, r.length);
+        byte[] a = field(m.album), t = field(m.title), r = field(m.artist);
+        o.write(a, 0, a.length); o.write(0); o.write(t, 0, t.length); o.write(0); o.write(r, 0, r.length);
         return build(tlv(0x05, 0x0D, o.toByteArray()));
     }
     static byte[] field(String s) {
