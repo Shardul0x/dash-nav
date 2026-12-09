@@ -77,7 +77,11 @@ public class DashService extends Service {
     // Messages come from the Shizuku helper's `dumpsys notification` (same path as Maps and calls):
     // no notification-access permission. Anything already in the tray at start is not announced.
     private volatile java.util.HashSet<String> seenMsgs = null;
+    private String lastDiag = "";
     private synchronized void messages(Bundle b) {
+        java.util.ArrayList<String> dg = b.getStringArrayList("msgdiag");
+        String dgs = dg == null ? "" : dg.toString();
+        if (!dgs.equals(lastDiag)) { lastDiag = dgs; if (dg != null && !dg.isEmpty()) RideLog.add("tray: " + dgs); }   // package names and lengths only
         java.util.ArrayList<String> now = b.getStringArrayList("msgs");
         if (now == null) now = new java.util.ArrayList<>();
         java.util.HashSet<String> cur = new java.util.HashSet<>(now);
@@ -476,6 +480,7 @@ public class DashService extends Service {
     private final Paint pArrowFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pPopBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pGold = new Paint();
     private final Paint pPop = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path arrowR = new Path(), arrowL = new Path(), arrowS = new Path(), arrowU = new Path(), arrowO = new Path();
     private boolean paintsReady;
@@ -497,7 +502,8 @@ public class DashService extends Service {
         pText.setColor(0xFFFFFFFF);
         pText.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         pText.setTextAlign(Paint.Align.CENTER);
-        pPopBg.setColor(0xF20B1014); pPopBg.setStyle(Paint.Style.FILL);
+        pPopBg.setColor(0xF5FFFFFF); pPopBg.setStyle(Paint.Style.FILL);
+        pGold.setColor(0xFFD6A62B);
         pPop.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
 
         float r = OH * C_R, cx = OW * C_X, cy = OH - r - OH * C_GAP;
@@ -644,52 +650,49 @@ public class DashService extends Service {
      */
     private void drawPopup(Canvas c) {
         String label, line1, hintL = null, hintR = null;
-        int accent;
         long nowR = SystemClock.elapsedRealtime();
         int phase = callPhase;
         if (phase == 1) {
-            label = "INCOMING CALL"; line1 = callerLabel();
-            hintL = "\u25B2 Answer"; hintR = "\u25BC Reject"; accent = 0xFF3FD07A;
+            label = "Incoming Call"; line1 = callerLabel(); hintL = "\u25B2 Answer"; hintR = "\u25BC Reject";
         } else if (phase == 2 && System.currentTimeMillis() - callStart < POPUP_MS) {
-            label = "CALL CONNECTED"; line1 = callerLabel() + " \u00B7 " + duration();
-            hintR = "\u25BC End call"; accent = 0xFF3FB6A8;
+            label = "Call Connected"; line1 = callerLabel() + " \u00B7 " + duration(); hintR = "\u25BC End call";
         } else if (phase == 0 && notifTime > 0 && nowR - notifTime < POPUP_MS) {
-            label = notifTitle.isEmpty() ? "Notification" : notifTitle; line1 = notifText; accent = 0xFF3FB6A8;
+            label = notifTitle.isEmpty() ? "Notification" : notifTitle; line1 = notifText;
         } else return;
 
-        boolean hints = hintL != null || hintR != null;
-        float left = OW * C_X + OH * C_R + OW * 0.02f;
-        float right = OW - OW * 0.03f;
-        float pad = OW * 0.03f;
-        float h = OH * (hints ? 0.40f : 0.30f);
-        float top = OH - h;
-        float maxW = right - left - 2 * pad;
+        // Look of the official dash cards (Low Fuel / Remove Waypoint): white card, gold hairlines top and
+        // bottom, centred dark text, the choice underlined in gold. It sits right of the turn circle.
+        boolean buttons = hintL != null || hintR != null;
+        float r = OH * C_R, circleCy = OH - r - OH * C_GAP;
+        float left = OW * C_X + r + OW * 0.03f, right = OW - OW * 0.07f;
+        float h = OH * (buttons ? 0.46f : 0.34f);
+        float top = Math.max(OH * 0.10f, circleCy - h / 2f), bottom = top + h;
+        float cx = (left + right) / 2f, maxW = right - left - OW * 0.05f;
 
-        // Extends past the bottom edge so only the top corners look rounded, merging into the band
-        c.drawRoundRect(left, top, right, OH + 24, 18, 18, pPopBg);
+        c.drawRoundRect(left, top, right, bottom, 6, 6, pPopBg);
+        float inset = OW * 0.025f;
+        c.drawRect(left + inset, top + h * 0.08f, right - inset, top + h * 0.08f + 2.5f, pGold);
+        c.drawRect(left + inset, bottom - h * 0.08f - 2.5f, right - inset, bottom - h * 0.08f, pGold);
 
-        pPop.setTextAlign(Paint.Align.LEFT);
-        pPop.setColor(accent);
-        pPop.setTextSize(OH * 0.06f);
-        c.drawText(fit(label, pPop, maxW), left + pad, top + h * (hints ? 0.22f : 0.28f), pPop);
+        pPop.setTextAlign(Paint.Align.CENTER);
+        pPop.setColor(0xFF1B1B1B);
+        pPop.setTextSize(OH * 0.062f);
+        c.drawText(fit(label, pPop, maxW), cx, top + h * (buttons ? 0.30f : 0.38f), pPop);
+        pPop.setTextSize(OH * 0.078f);
+        c.drawText(fit(line1, pPop, maxW), cx, top + h * (buttons ? 0.55f : 0.72f), pPop);
 
-        pPop.setColor(0xFFFFFFFF);
-        pPop.setTextSize(OH * 0.095f);
-        c.drawText(fit(line1, pPop, maxW), left + pad, top + h * (hints ? 0.54f : 0.74f), pPop);
-
-        if (hints) {
-            pPop.setTextSize(OH * 0.07f);
-            float hy = top + h * 0.88f;
+        if (buttons) {
+            pPop.setTextSize(OH * 0.06f);
+            float hy = bottom - h * 0.20f, q = (right - left) / 4f;
             if (hintL != null) {
-                pPop.setColor(0xFF3FD07A); pPop.setTextAlign(Paint.Align.LEFT);
-                c.drawText(hintL, left + pad, hy, pPop);
+                float tx = left + q;                       // the default choice is underlined
+                c.drawText(hintL, tx, hy, pPop);
+                float w = pPop.measureText(hintL) / 2f;
+                c.drawRect(tx - w, hy + 4, tx + w, hy + 6.5f, pGold);
             }
-            if (hintR != null) {
-                pPop.setColor(0xFFFF6B6B); pPop.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(hintR, right - pad, hy, pPop);
-            }
-            pPop.setTextAlign(Paint.Align.LEFT);
+            if (hintR != null) c.drawText(hintR, hintL != null ? right - q : cx, hy, pPop);
         }
+        pPop.setTextAlign(Paint.Align.LEFT);
     }
 
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
@@ -720,8 +723,7 @@ public class DashService extends Service {
         return wallpaper;
     }
 
-    static final String[] MENU = {"Play / Pause", "Next song", "Previous song", "Volume up", "Volume down",
-            "Map Quality: Switch", "Phone Screen: Toggle", "Popups: Toggle", "Exit Navigation", "Close Menu"};
+    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Popups: Toggle", "Play / Pause", "Exit Navigation", "Close Menu"};
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
 
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
@@ -756,33 +758,45 @@ public class DashService extends Service {
         return false;
     }
 
+    // The same physical press arrives under different codes depending on what the dash is showing
+    // (your logs: DOWN 0x05 / DOWN (alt) 0x15 / DOWN (call) 0x07, RIGHT 0x13 / music 0x09, LEFT 0x14 / music 0x0A).
+    static final int D_UP = 1, D_DOWN = 2, D_LEFT = 3, D_RIGHT = 4, D_CENTER = 5;
+    static int dir(int code) {
+        switch (code) {
+            case 0x06: return D_UP;
+            case 0x05: case 0x15: case 0x07: return D_DOWN;
+            case 0x14: case 0x0A: return D_LEFT;
+            case 0x13: case 0x09: return D_RIGHT;
+            case 0x12: return D_CENTER;
+            default: return 0;       // e.g. 0x0B arrives when the link comes up: not a button
+        }
+    }
+
     private void button(int code) {
         lastJoystick = joyName(code) + " · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         IDashHelper hp = helper; if (hp == null) return;
         RideLog.add("joystick " + joyName(code));
         if (ghost(code)) { RideLog.add("joystick ignored as ghost press"); return; }
         long now = SystemClock.elapsedRealtime();
-
-        boolean isUp = (code == UP);                         // README: incoming call, Up = answer
-        boolean isDown = (code == 0x05 || code == DOWN);     // Down = reject / hang up
-        boolean isSelect = (code == 0x12 || code == RIGHT || code == NEXT);
-        boolean isClose = (code == LEFT || code == PREV);
+        int d = dir(code);
+        if (d == 0) return;
+        boolean up = d == D_UP, down = d == D_DOWN, left = d == D_LEFT, right = d == D_RIGHT, centre = d == D_CENTER;
 
         try {
-            if (callPhase == 1 && (isSelect || isUp)) { hp.key(79); badge("Answered"); }            // answer from popup
-            else if (callPhase != 0 && (isDown || code == CALL_DOWN)) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
+            if (callPhase == 1 && (right || centre || up)) { hp.key(79); badge("Answered"); }        // README: Up = answer
+            else if (callPhase != 0 && down) { hp.key(6); badge(callPhase == 1 ? "Rejected" : "Call ended"); }
             else if (menuOpen) {
                 menuAt = now;
-                badge(joyName(code));                                  // shows which button arrived (menu header)
-                if (isDown) menuSel = (menuSel + 1) % MENU.length;
-                else if (isUp) menuSel = (menuSel + MENU.length - 1) % MENU.length;
-                else if (isSelect) menuAction(menuSel);
-                else if (isClose) menuOpen = false;
+                badge(joyName(code));                                    // which button arrived, in the menu header
+                if (down) menuSel = (menuSel + 1) % MENU.length;
+                else if (up) menuSel = (menuSel + MENU.length - 1) % MENU.length;
+                else if (right || centre) menuAction(menuSel);
+                else if (left) menuOpen = false;
             // base screen (no menu): music keys work directly
-            } else if (code == NEXT || (code == RIGHT && musicOn())) { hp.mediaAction(1); badge("Next song");
-            } else if (code == PREV) { hp.mediaAction(2); badge("Previous song");
-            } else if (isUp && musicOn()) { volume(+1);
-            } else if (isDown) {
+            } else if (right && musicOn()) { hp.mediaAction(1); badge("Next song");
+            } else if (left && musicOn()) { hp.mediaAction(2); badge("Previous song");
+            } else if (up && musicOn()) { volume(+1);
+            } else if (down) {
                 if (now - lastDownAt < 2500) { ui.removeCallbacks(volDownLater); menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
                 else { lastDownAt = now; hintUntil = now + 2500; if (musicOn()) ui.postDelayed(volDownLater, 600); }   // single Down = volume down, Down,Down = menu
             }
@@ -805,22 +819,17 @@ public class DashService extends Service {
         IDashHelper hp = helper; menuOpen = false;
         try {
             switch (i) {
-                case 0: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
-                case 1: if (hp != null) hp.mediaAction(1); badge("Next song"); break;
-                case 2: if (hp != null) hp.mediaAction(2); badge("Previous song"); break;
-                case 3: volume(+1); break;
-                case 4: volume(-1); break;
-                case 5: applyLatencyMode((latencyMode + 1) % 3, true); break;
-                case 6: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                case 7:
+                case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
+                case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
+                case 2:
                     msgPopups = !msgPopups;
                     getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
                     badge(msgPopups ? "Popups on" : "Popups off"); break;
-                case 8: giveBack(); running = false; break;
-                case 9: break;
+                case 3: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
+                case 4: giveBack(); running = false; break;
+                case 5: break;
             }
         } catch (Exception ignored) {}
-        if (i == 3 || i == 4) { menuOpen = true; menuAt = SystemClock.elapsedRealtime(); }   // volume: stay in the menu
     }
 
     private void feedLoop() {
