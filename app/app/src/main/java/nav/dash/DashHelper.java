@@ -147,6 +147,7 @@ public class DashHelper extends IDashHelper.Stub {
                 b.putString("mediaPkg", mc.getPackageName());
                 b.putBoolean("playing", ps != null && ps.getState() == android.media.session.PlaybackState.STATE_PLAYING);
                 if (md != null) {
+                    cover(md, b);
                     b.putString("song", str(md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)));
                     b.putString("artist", str(md.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST)));
                     b.putString("album", str(md.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM)));
@@ -155,6 +156,24 @@ public class DashHelper extends IDashHelper.Stub {
         } catch (Throwable t) { b.putString("mediaError", String.valueOf(t)); }
         b.putInt("displayFlags", displayFlags);
         return b;
+    }
+
+    private int lastArtId;
+    /** Cover for the dash: 75x75, JPEG quality 50 (what the official app sends). Only when it changes. */
+    private void cover(android.media.MediaMetadata md, Bundle b) {
+        try {
+            android.graphics.Bitmap bm = md.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (bm == null) bm = md.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART);
+            if (bm == null) bm = md.getBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+            if (bm == null) { if (lastArtId != 0) { lastArtId = 0; b.putBoolean("artClear", true); } return; }
+            int id = System.identityHashCode(bm) * 31 + str(md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)).hashCode();
+            if (id == lastArtId) return;
+            android.graphics.Bitmap t = android.media.ThumbnailUtils.extractThumbnail(bm, 75, 75);
+            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+            t.compress(android.graphics.Bitmap.CompressFormat.JPEG, 50, o);
+            lastArtId = id;
+            b.putByteArray("art", o.toByteArray());
+        } catch (Throwable t) { Log.w(TAG, "cover", t); }
     }
 
     private android.media.session.MediaSessionManager msm;
