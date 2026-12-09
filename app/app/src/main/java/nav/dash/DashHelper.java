@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
@@ -117,12 +118,9 @@ public class DashHelper extends IDashHelper.Stub {
 
     @Override public synchronized void release() { cleanup(); }
 
-
-
-
     // ---- live data for the dash: Maps navigation, calls, music (no notification access needed) ----
-    @Override public android.os.Bundle feed() {
-        android.os.Bundle b = new android.os.Bundle();
+    @Override public Bundle feed() {
+        Bundle b = new Bundle();
         NotifDump.Result r = NotifDump.parse(sh("dumpsys notification --noredact"));
         b.putBoolean("nav", r.nav); b.putString("title", r.title); b.putString("text", r.text); b.putString("sub", r.sub);
         b.putInt("progress", r.progress); b.putInt("max", r.max); b.putString("caller", r.caller);
@@ -169,7 +167,7 @@ public class DashHelper extends IDashHelper.Stub {
             int id = System.identityHashCode(bm) * 31 + str(md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)).hashCode();
             if (id == lastArtId) return;
             android.graphics.Bitmap t = android.media.ThumbnailUtils.extractThumbnail(bm, 75, 75);
-            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
             t.compress(android.graphics.Bitmap.CompressFormat.JPEG, 50, o);
             lastArtId = id;
             b.putByteArray("art", o.toByteArray());
