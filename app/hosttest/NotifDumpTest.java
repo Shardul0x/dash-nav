@@ -60,6 +60,21 @@ public class NotifDumpTest {
         eq("call still found next to messages", rm.caller, "Alex");
         eq("nav still found next to messages", rm.nav, true);
         eq("no messages in a quiet tray", NotifDump.parse("  Notification List:\n" + other).msgs.size(), 0);
+        // WhatsApp shapes: "2 new messages" under a sender is a chat; the app-level summary is not; bigText is a fallback
+        String waMulti = "    NotificationRecord(0x9: pkg=com.whatsapp user=UserHandle{0} id=9 tag=null importance=4 key=f: Notification(channel=messages category=msg vis=PRIVATE))\n"
+                + "                android.title=String (Shambhavi)\n                android.text=String (2 new messages)\n";
+        String waApp = "    NotificationRecord(0xa: pkg=com.whatsapp user=UserHandle{0} id=10 tag=null importance=4 key=g: Notification(channel=messages category=msg vis=PRIVATE))\n"
+                + "                android.title=String (WhatsApp)\n                android.text=String (5 new messages)\n";
+        String waFrom = "    NotificationRecord(0xb: pkg=com.whatsapp user=UserHandle{0} id=11 tag=null importance=4 key=h: Notification(channel=messages category=msg vis=PRIVATE))\n"
+                + "                android.title=String (Group)\n                android.text=String (3 new messages from 2 chats)\n";
+        String waBig = "    NotificationRecord(0xc: pkg=com.whatsapp user=UserHandle{0} id=12 tag=null importance=4 key=i: Notification(channel=messages category=msg vis=PRIVATE))\n"
+                + "                android.title=String (Dad)\n                android.text=null\n                android.bigText=SpannableString (Call me back)\n";
+        NotifDump.Result rw = NotifDump.parse("  Notification List:\n" + waMulti + waApp + waFrom + waBig);
+        eq("whatsapp: sender + count kept, app/from summaries dropped", rw.msgs.size(), 2);
+        eq("whatsapp count text", rw.msgs.get(0)[2], "2 new messages");
+        eq("bigText fallback", rw.msgs.get(1)[2], "Call me back");
+        eq("diag mentions the package", rw.diag.get(0).startsWith("com.whatsapp cat=msg title="), true);
+        eq("diag never holds message text", rw.diag.toString().contains("Call me back"), false);
         System.out.println(n - fail + "/" + n + " passed");
         System.exit(fail == 0 ? 0 : 1);
     }
