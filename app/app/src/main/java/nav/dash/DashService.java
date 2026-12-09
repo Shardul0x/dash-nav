@@ -115,6 +115,7 @@ public class DashService extends Service {
     private final long[] perf = new long[4];
     private volatile String caller = "";
     private volatile DashProtocol.Media music;
+    private volatile byte[] artJpeg;            // cover of the current track, 75x75 JPEG
     private volatile String lastSong = null;     // null until the first feed: no popup for the song already playing
     private Thread feeder;
     private String wifiPrefix;
@@ -861,6 +862,11 @@ public class DashService extends Service {
         messages(b);
         String pkg = b.getString("mediaPkg");
         music = pkg == null ? null : new DashProtocol.Media(b.getString("song", ""), b.getString("album", ""), b.getString("artist", ""), b.getBoolean("playing"));
+        byte[] na = b.getByteArray("art");
+        if (na != null) artJpeg = na;
+        if (b.getBoolean("artClear") || pkg == null) artJpeg = null;
+        DashLink la = link;
+        if (la != null) la.setArt(artJpeg);                     // deduplicated inside; resent after a reconnect
         DashProtocol.Media nm = music;
         String songKey = nm == null ? "" : nm.title + "|" + nm.artist;
         if (!songKey.equals(lastSong)) {
@@ -870,6 +876,7 @@ public class DashService extends Service {
                 notifTime = SystemClock.elapsedRealtime();
             }
             lastSong = songKey;
+            if (nm != null) RideLog.add("music: title " + nm.title.length() + " chars, artist " + nm.artist.length() + ", album " + nm.album.length() + ", cover " + (artJpeg != null) + ", playing " + nm.playing);
         }
         pushBand();
         DashLink l = link;
@@ -886,14 +893,15 @@ public class DashService extends Service {
         } else {
             l.setCaller(null);
             DashProtocol.Media m = music;
-            String sub = time;
+            String albumSlot = m == null ? "" : m.album;
             NavState.Nav n = NavState.current;
             String hh = mapsOnDash && n.active() ? NavText.hhmm(n.arrive) : null;
-            if (hh != null) {                         // the music widget hides the route card, so put the ETA on its second line
+            if (hh != null) {                         // the music widget hides the route card: the album line carries the ETA
                 int h = Integer.parseInt(hh.substring(0, 2)), mi = Integer.parseInt(hh.substring(2));
-                sub = String.format(Locale.US, "ETA %d:%02d %s", h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
+                albumSlot = String.format(Locale.US, "ETA %d:%02d %s", h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
             }
-            l.setMedia(m == null ? null : new DashProtocol.Media(m.title, sub, sub, m.playing));
+            // title and artist go out unchanged (earlier builds replaced them with the clock)
+            l.setMedia(m == null ? null : new DashProtocol.Media(m.title, albumSlot, m.artist, m.playing));
         }
     }
 
