@@ -25,7 +25,8 @@ import java.io.File;
 import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
-    static final int BG = 0xFF0B1014, CARD = 0xFF162029, INK = 0xFFE9EEF2, MUTED = 0xFF98A3AD, ACCENT = 0xFF3FB6A8;
+    // Royal Enfield app look: black, red for actions, gold for labels
+    static final int BG = 0xFF0A0A0A, CARD = 0xFF1C1C1E, INK = 0xFFF5F5F5, MUTED = 0xFF9B9B9B, ACCENT = 0xFFD8232A, GOLD = 0xFFD9A63A;
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextView checks, live, joy; private Button go; private EditText dest; private ImageView preview, wpPreview;
     private nav.dash.Settings settings;
@@ -42,7 +43,7 @@ public class MainActivity extends Activity {
         scroll.addView(col);
 
         TextView title = text("Dash Nav", 30, INK, true); title.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView sub = text("GOOGLE MAPS ON YOUR HIMALAYAN 450", 12, MUTED, false); sub.setLetterSpacing(0.12f);
+        TextView sub = text("GOOGLE MAPS ON YOUR HIMALAYAN 450", 12, GOLD, false); sub.setLetterSpacing(0.12f);
         col.addView(title); col.addView(sub);
 
         checks = text("", 15, INK, false); col.addView(card(checks));
@@ -86,11 +87,11 @@ public class MainActivity extends Activity {
 
         java.util.function.Consumer<Integer> updateBtns = (mode) -> {
             btnHigh.setBackground(round(mode == 0 ? ACCENT : CARD, dp(14)));
-            btnHigh.setTextColor(mode == 0 ? 0xFF04140F : INK);
+            btnHigh.setTextColor(mode == 0 ? 0xFFFFFFFF : INK);
             btnBal.setBackground(round(mode == 1 ? ACCENT : CARD, dp(14)));
-            btnBal.setTextColor(mode == 1 ? 0xFF04140F : INK);
+            btnBal.setTextColor(mode == 1 ? 0xFFFFFFFF : INK);
             btnLow.setBackground(round(mode == 2 ? ACCENT : CARD, dp(14)));
-            btnLow.setTextColor(mode == 2 ? 0xFF04140F : INK);
+            btnLow.setTextColor(mode == 2 ? 0xFFFFFFFF : INK);
         };
         updateBtns.accept(currentMode);
 
@@ -233,7 +234,7 @@ public class MainActivity extends Activity {
                 + (settings.testMode() ? "\n⚠  Test mode is on (virtual dash, not the bike)" : ""));
         boolean on = DashService.active;
         go.setText(on ? "Stop" : "Start on dash");
-        go.setTextColor(on ? INK : 0xFF04140F);
+        go.setTextColor(on ? INK : 0xFFFFFFFF);
         go.setBackground(round(on ? CARD : ACCENT, dp(29)));
         live.setText(on || !"Ready".equals(DashService.status)
                 ? DashService.status + (DashService.linkStatus.isEmpty() ? "" : "\n" + DashService.linkStatus) + (DashService.detail.isEmpty() ? "" : "\n" + DashService.detail) : "");
@@ -341,7 +342,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(18); c.setLayoutParams(lp);
         inner.setLineSpacing(dp(4), 1f); c.addView(inner); return c;
     }
-    private View section(String s) { TextView t = text(s.toUpperCase(), 12, ACCENT, true); t.setLetterSpacing(0.14f); t.setPadding(0, dp(26), 0, dp(6)); return t; }
+    private View section(String s) { TextView t = text(s.toUpperCase(), 12, GOLD, true); t.setLetterSpacing(0.14f); t.setPadding(0, dp(26), 0, dp(6)); return t; }
     private View toggleRow(String name, String hint, boolean value, java.util.function.Consumer<Boolean> save) {
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(8), 0, dp(8));
@@ -351,6 +352,6 @@ public class MainActivity extends Activity {
         Switch sw = new Switch(this); sw.setChecked(value); sw.setOnCheckedChangeListener((v, c) -> save.accept(c));
         row.addView(sw); return row;
     }
-    private GradientDrawable round(int color, int radius) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(radius); return g; }
+    private GradientDrawable round(int color, int radius) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(Math.min(radius, dp(10))); return g; }   // squarer, like the official app
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }
