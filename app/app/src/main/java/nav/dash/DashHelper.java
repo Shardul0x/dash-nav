@@ -129,6 +129,7 @@ public class DashHelper extends IDashHelper.Stub {
         java.util.ArrayList<String> ms = new java.util.ArrayList<>();
         for (String[] m : r.msgs) ms.add(m[0] + "\u0001" + m[1] + "\u0001" + m[2]);
         b.putStringArrayList("msgs", ms);
+        b.putStringArrayList("msgdiag", new java.util.ArrayList<>(r.diag));
         int callState = 0;   // TelephonyManager: 0 idle, 1 ringing, 2 off-hook (any SIM)
         String tel = sh("dumpsys telephony.registry");
         java.util.regex.Matcher num = java.util.regex.Pattern.compile("mCallIncomingNumber=(\\+?[0-9][0-9 ()-]{3,})").matcher(tel);
