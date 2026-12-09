@@ -7,3 +7,4 @@ java -cp out nav.dash.NavTextTest
 java -cp out nav.dash.NotifDumpTest
 java -cp out nav.dash.link.VideoRtpTest
 java -cp out nav.dash.ObdParseTest
+java -cp out nav.dash.link.AlbumArtTest
