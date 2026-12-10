@@ -23,7 +23,7 @@ import java.util.Locale;
  * Ride diagnostics the rider can find and share: Download/Dash Nav/ride-YYYYMMDD-HHMM.txt (joystick codes as the
  * dash sends them, frame rate decisions, link events, caller data). No location or contact data is written.
  */
-final class RideLog {
+public final class RideLog {
     private RideLog() {}
     private static OutputStream out;
     private static Uri uri;
@@ -44,7 +44,7 @@ final class RideLog {
         } catch (Exception e) { Log.w(DashService.TAG, "ride log", e); out = null; }
     }
 
-    static synchronized void add(String line) {
+    public static synchronized void add(String line) {
         Log.i(DashService.TAG, line);
         if (out == null) return;
         try { out.write((TS.format(new Date()) + "  " + line + "\n").getBytes(StandardCharsets.UTF_8)); out.flush(); } catch (Exception ignored) {}
