@@ -60,7 +60,7 @@ public class DashService extends Service {
     }
 
     static final int OW = Overlay.W, OH = Overlay.H;
-    static final int FPS_MIN = 4, FPS_START = 6, FPS_MAX = 12, FPS_NOACK = 8;   // NOACK: dash that never acknowledges frames
+    static final int FPS_MIN = 4, FPS_START = 6, FPS_MAX = 12, FPS_NOACK = 10;   // NOACK: dash that never acknowledges frames
     static final String MAPS = NavState.MAPS;
 
     static volatile String status = "Ready", linkStatus = "", detail = "", lastJoystick = "";
@@ -312,7 +312,7 @@ public class DashService extends Service {
                     if (b != null) { if (held != null) held.close(); held = img; frame = b; lastNewImg = t0; } else img.close();
                 }
                 NavState.Nav nav = NavState.current;
-                if (menuOpen && t0 - menuAt > 10_000) menuOpen = false;
+                if (menuOpen && t0 - menuAt > 20_000) closeMenu();
                 long tB = SystemClock.elapsedRealtimeNanos();
                 Canvas c = enc.surface.lockHardwareCanvas();
                 long tC = SystemClock.elapsedRealtimeNanos();
@@ -753,7 +753,7 @@ public class DashService extends Service {
             overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
             drawPopup(c); // calls still show even when no navigation is running
         }
-        overlay.drawUi(c, menuOpen ? MENU : null, menuSel, badgeText(), hintText());
+        overlay.drawUi(c, menuOpen ? menuItems() : null, menuSel, badgeText(), hintText());
     }
 
     static String clock() { return new SimpleDateFormat("h:mm a", Locale.US).format(new Date()); }
@@ -765,7 +765,19 @@ public class DashService extends Service {
         return wallpaper;
     }
 
-    static final String[] MENU = {"Map Quality: Switch", "Phone Screen: Toggle", "Popups: Toggle", "Play / Pause", "Exit Navigation", "Close Menu"};
+    // Menu with sub-menus: Home (or Left) always gets you back. Actions keep the menu open, so a press can never fall through to the
+    // main-screen music keys; after the menu closes those keys stay off for 3 s.
+    private volatile int menuLevel;                 // 0 main, 1 music, 2 display
+    private volatile long baseGuardUntil;
+    private String[] menuItems() {
+        switch (menuLevel) {
+            case 1: return new String[]{"Play / Pause", "Next song", "Previous song", "Volume up", "Volume down", "\u25C0 Back"};
+            case 2: return new String[]{"Map quality: " + latencyLabel(latencyMode), "Phone screen: toggle", "\u25C0 Back"};
+            default: return new String[]{"Music \u25B8", "Display \u25B8", "Popups: " + (msgPopups ? "on" : "off"), "Exit navigation", "Home"};
+        }
+    }
+    private void closeMenu() { menuOpen = false; menuLevel = 0; menuSel = 0; baseGuardUntil = SystemClock.elapsedRealtime() + 3000; }
+
     static final int UP = 0x06, CALL_DOWN = 0x07, NEXT = 0x09, PREV = 0x0A, RIGHT = 0x13, LEFT = 0x14, DOWN = 0x15;
 
     private volatile boolean menuOpen; private volatile int menuSel; private volatile long menuAt, lastDownAt, badgeUntil, hintUntil;
@@ -830,17 +842,18 @@ public class DashService extends Service {
             else if (menuOpen) {
                 menuAt = now;
                 badge(joyName(code));                                    // which button arrived, in the menu header
-                if (down) menuSel = (menuSel + 1) % MENU.length;
-                else if (up) menuSel = (menuSel + MENU.length - 1) % MENU.length;
+                int n = menuItems().length;
+                if (down) menuSel = (menuSel + 1) % n;
+                else if (up) menuSel = (menuSel + n - 1) % n;
                 else if (right || centre) menuAction(menuSel);
-                else if (left) menuOpen = false;
+                else if (left) { if (menuLevel != 0) { menuLevel = 0; menuSel = 0; } else closeMenu(); }   // Left = back / home
             // base screen (no menu): music keys work directly
-            } else if (right && musicOn()) { hp.mediaAction(1); badge("Next song");
-            } else if (left && musicOn()) { hp.mediaAction(2); badge("Previous song");
-            } else if (up && musicOn()) { volume(+1);
+            } else if (right && musicOn() && now > baseGuardUntil) { hp.mediaAction(1); badge("Next song");
+            } else if (left && musicOn() && now > baseGuardUntil) { hp.mediaAction(2); badge("Previous song");
+            } else if (up && musicOn() && now > baseGuardUntil) { volume(+1);
             } else if (down) {
-                if (now - lastDownAt < 2500) { ui.removeCallbacks(volDownLater); menuOpen = true; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
-                else { lastDownAt = now; hintUntil = now + 2500; if (musicOn()) ui.postDelayed(volDownLater, 600); }   // single Down = volume down, Down,Down = menu
+                if (now - lastDownAt < 2500) { ui.removeCallbacks(volDownLater); menuOpen = true; menuLevel = 0; menuSel = 0; menuAt = now; hintUntil = 0; lastDownAt = 0; }
+                else { lastDownAt = now; hintUntil = now + 2500; if (musicOn() && now > baseGuardUntil) ui.postDelayed(volDownLater, 600); }   // single Down = volume down, Down,Down = menu
             }
             if (!menuOpen && badgeText() == null && hintText() == null) badge("Joystick: " + joyName(code));
         } catch (RemoteException ignored) {}
@@ -858,18 +871,35 @@ public class DashService extends Service {
     }
 
     private void menuAction(int i) {
-        IDashHelper hp = helper; menuOpen = false;
+        IDashHelper hp = helper;
+        menuAt = SystemClock.elapsedRealtime();
         try {
-            switch (i) {
-                case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
-                case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
-                case 2:
-                    msgPopups = !msgPopups;
-                    getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
-                    badge(msgPopups ? "Popups on" : "Popups off"); break;
-                case 3: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
-                case 4: giveBack(); running = false; break;
-                case 5: break;
+            if (menuLevel == 1) {
+                switch (i) {
+                    case 0: if (hp != null) hp.mediaAction(3); badge("Play / pause"); break;
+                    case 1: if (hp != null) hp.mediaAction(1); badge("Next song"); break;
+                    case 2: if (hp != null) hp.mediaAction(2); badge("Previous song"); break;
+                    case 3: volume(+1); break;
+                    case 4: volume(-1); break;
+                    default: menuLevel = 0; menuSel = 0; break;
+                }
+            } else if (menuLevel == 2) {
+                switch (i) {
+                    case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
+                    case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
+                    default: menuLevel = 0; menuSel = 1; break;
+                }
+            } else {
+                switch (i) {
+                    case 0: menuLevel = 1; menuSel = 0; break;
+                    case 1: menuLevel = 2; menuSel = 0; break;
+                    case 2:
+                        msgPopups = !msgPopups;
+                        getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
+                        badge(msgPopups ? "Popups on" : "Popups off"); break;
+                    case 3: closeMenu(); giveBack(); running = false; break;
+                    default: closeMenu(); break;       // Home
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -1186,8 +1216,9 @@ public class DashService extends Service {
         }
         int rateFor(int fps) {
             if (latencyMode == 2) return Math.min(200_000, Math.max(95_000, fps * 20_000));
-            if (latencyMode == 1) return Math.min(350_000, Math.max(140_000, fps * 30_000));
-            return Math.min(600_000, Math.max(200_000, fps * 45_000));
+            // the official app streams about 450 kbps (your capture: 3.6 MB in 64 s)
+            if (latencyMode == 1) return Math.min(450_000, Math.max(200_000, fps * 45_000));
+            return Math.min(700_000, Math.max(300_000, fps * 60_000));
         }
         void bitrate(int fps) { try { Bundle b = new Bundle(); b.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, rateFor(fps)); codec.setParameters(b); } catch (Exception ignored) {} }
         void keyframe() { try { Bundle b = new Bundle(); b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0); codec.setParameters(b); } catch (Exception ignored) {} }
