@@ -337,14 +337,20 @@ public final class DashLink {
         if (!(m.key().equals(mediaKey) && now - mediaSentAt < 5000)) {
             send(DashProtocol.musicActive(true)); send(DashProtocol.musicPlaying(m.playing)); send(DashProtocol.nowPlaying(m));
             mediaKey = m.key(); mediaSentAt = now;
+            artDirty = art != null;      // a fresh text packet redraws the widget and drops the picture: send it again right after
         }
-        if (!m.title.equals(artTitle)) { artTitle = m.title; artDirty = art != null; }   // new track: art follows the text
         byte[] a = art;
         if (a != null && artDirty) {
             artDirty = false;
-            for (byte[] p : DashProtocol.albumArt(a)) { send(p); sleep(10); }
+            java.util.List<byte[]> pk = DashProtocol.albumArt(a);
+            for (byte[] p : pk) { send(p); sleep(10); }
+            if (a != loggedArt || now - artLoggedAt > 60_000) {
+                loggedArt = a; artLoggedAt = now;
+                nav.dash.RideLog.add("album art sent: " + a.length + " bytes in " + pk.size() + " packets");
+            }
         }
     }
+    private byte[] loggedArt; private long artLoggedAt;
 
     private void enterNav() {
         DashProtocol.NavFields f = navFields();
