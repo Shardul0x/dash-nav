@@ -16,9 +16,9 @@ final class Settings {
     String testHost() { return p.getString("test_host", "127.0.0.1"); }
     void testHost(String v) { p.edit().putString("test_host", v).apply(); }
 
-    /** Also drive the dash's own turn circle (off = Option B, the turn card on the map). */
-    boolean dashTurnCircle() { return p.getBoolean("dash_turn_circle", false); }
-    void dashTurnCircle(boolean v) { p.edit().putBoolean("dash_turn_circle", v).apply(); }
+    /** The dash's own turn circle: the original Royal Enfield arrow, roundabout exits and distance (off = our drawn circle on the map). */
+    boolean dashTurnCircle() { return p.getBoolean("dash_turn_circle_v2", true); }   // v2: on by default (the original arrow)
+    void dashTurnCircle(boolean v) { p.edit().putBoolean("dash_turn_circle_v2", v).apply(); }
 
     /** Save the dash video to the app folder (for troubleshooting). */
     boolean record() { return p.getBoolean("record", false); }
