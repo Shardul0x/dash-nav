@@ -70,7 +70,8 @@ public class DashService extends Service {
     static volatile String probeStatus = "";
     static volatile DashLink linkNow;
 
-    static volatile String notifTitle = "", notifText = "";
+    static volatile String notifTitle = "", notifText = "", notifSub = "";
+    static volatile boolean notifMusic;
     static volatile long notifTime = 0;
     static volatile boolean msgPopups = true;
 
@@ -95,12 +96,21 @@ public class DashService extends Service {
         if (p.length == 3) onMessage(p[1], p[2]);
     }
 
-    private void onMessage(String title, String text) {
-        if (!msgPopups) return;
+    private volatile boolean listenerOn;      // notification access granted: the listener supplies messages (full text)
+    private void onMessage(String title, String text) { if (!listenerOn) popup(title, text, "tray"); }
+
+    private static String lastPopupSig = ""; private static long lastPopupAt;
+    /** A chat message for the dash card, from the tray dump or the notification listener. Same message within 15 s is shown once. */
+    static synchronized void popup(String title, String text, String source) {
+        if (!active || !msgPopups) return;
         String ti = clip(title, 40), t = clip(text, 120);
         if (ti.isEmpty() && t.isEmpty()) return;
-        notifTitle = ti; notifText = t; notifTime = SystemClock.elapsedRealtime();
-        RideLog.add("message popup");        // no sender or text in the log
+        long now = SystemClock.elapsedRealtime();
+        String sig = ti + "|" + t;
+        if (sig.equals(lastPopupSig) && now - lastPopupAt < 15_000) return;
+        lastPopupSig = sig; lastPopupAt = now;
+        notifTitle = ti; notifText = t; notifSub = ""; notifMusic = false; notifTime = now;
+        RideLog.add("message popup (" + source + ")");        // no sender or text in the log
     }
 
     private static String clip(String s, int max) {
@@ -228,6 +238,9 @@ public class DashService extends Service {
         startGps();
 
         seenMsgs = null; lastSong = null;
+        String en = android.provider.Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        listenerOn = en != null && en.contains(getPackageName());
+        RideLog.add("chat messages: " + (listenerOn ? "via notification access" : "via tray dump (WhatsApp text not readable this way)"));
 
         return START_NOT_STICKY;
     }
@@ -649,8 +662,20 @@ public class DashService extends Service {
      * outside this video frame). Priority: ringing > call connected (8s) > message (8s).
      * Ringing stays until answered/rejected: joystick Up (or select) = answer, Down = reject.
      */
+    private Bitmap coverBmp; private byte[] coverSrc;
+    private Bitmap cover() {
+        byte[] j = artJpeg;
+        if (j == null) { coverBmp = null; coverSrc = null; return null; }
+        if (j != coverSrc) {
+            coverSrc = j;
+            try { coverBmp = BitmapFactory.decodeByteArray(j, 0, j.length); } catch (Exception e) { coverBmp = null; }
+        }
+        return coverBmp;
+    }
+
     private void drawPopup(Canvas c) {
-        String label, line1, hintL = null, hintR = null;
+        String label, line1, line2 = "", hintL = null, hintR = null;
+        boolean music = false;
         long nowR = SystemClock.elapsedRealtime();
         int phase = callPhase;
         if (phase == 1) {
@@ -658,29 +683,45 @@ public class DashService extends Service {
         } else if (phase == 2 && System.currentTimeMillis() - callStart < POPUP_MS) {
             label = "Call Connected"; line1 = callerLabel() + " \u00B7 " + duration(); hintR = "\u25BC End call";
         } else if (phase == 0 && notifTime > 0 && nowR - notifTime < POPUP_MS) {
-            label = notifTitle.isEmpty() ? "Notification" : notifTitle; line1 = notifText;
+            music = notifMusic;
+            label = notifTitle.isEmpty() ? "Notification" : notifTitle; line1 = notifText; line2 = notifSub;
         } else return;
 
         // Look of the official dash cards (Low Fuel / Remove Waypoint): white card, gold hairlines top and
-        // bottom, centred dark text, the choice underlined in gold. It sits right of the turn circle.
+        // bottom, centred dark text. It sits right of the turn circle; Now Playing shows the album cover.
         boolean buttons = hintL != null || hintR != null;
+        Bitmap cv = music ? cover() : null;
+        boolean rows3 = !line2.isEmpty() || cv != null;
         float r = OH * C_R, circleCy = OH - r - OH * C_GAP;
         float left = OW * C_X + r + OW * 0.03f, right = OW - OW * 0.07f;
-        float h = OH * (buttons ? 0.46f : 0.34f);
+        float h = OH * (buttons ? 0.46f : rows3 ? 0.44f : 0.34f);
         float top = Math.max(OH * 0.10f, circleCy - h / 2f), bottom = top + h;
-        float cx = (left + right) / 2f, maxW = right - left - OW * 0.05f;
+        float inset = OW * 0.025f;
 
         c.drawRoundRect(left, top, right, bottom, 6, 6, pPopBg);
-        float inset = OW * 0.025f;
         c.drawRect(left + inset, top + h * 0.08f, right - inset, top + h * 0.08f + 2.5f, pGold);
         c.drawRect(left + inset, bottom - h * 0.08f - 2.5f, right - inset, bottom - h * 0.08f, pGold);
 
+        float textLeft = left + inset;
+        if (cv != null) {
+            float cs = h * 0.62f, cl = left + inset * 1.4f, ct = top + (h - cs) / 2f;
+            c.drawRect(cl - 2, ct - 2, cl + cs + 2, ct + cs + 2, pGold);
+            c.drawBitmap(cv, null, new RectF(cl, ct, cl + cs, ct + cs), null);
+            textLeft = cl + cs + inset;
+        }
+        float cx = (textLeft + right - inset) / 2f, maxW = right - inset - textLeft;
+
         pPop.setTextAlign(Paint.Align.CENTER);
         pPop.setColor(0xFF1B1B1B);
-        pPop.setTextSize(OH * 0.062f);
-        c.drawText(fit(label, pPop, maxW), cx, top + h * (buttons ? 0.30f : 0.38f), pPop);
-        pPop.setTextSize(OH * 0.078f);
-        c.drawText(fit(line1, pPop, maxW), cx, top + h * (buttons ? 0.55f : 0.72f), pPop);
+        pPop.setTextSize(OH * 0.060f);
+        c.drawText(fit(label, pPop, maxW), cx, top + h * ((buttons || rows3) ? 0.30f : 0.38f), pPop);
+        pPop.setTextSize(OH * 0.076f);
+        c.drawText(fit(line1, pPop, maxW), cx, top + h * (buttons ? 0.55f : rows3 ? 0.55f : 0.72f), pPop);
+        if (!line2.isEmpty()) {
+            pPop.setColor(0xFF555555); pPop.setTextSize(OH * 0.058f);
+            c.drawText(fit(line2, pPop, maxW), cx, top + h * 0.76f, pPop);
+            pPop.setColor(0xFF1B1B1B);
+        }
 
         if (buttons) {
             pPop.setTextSize(OH * 0.06f);
@@ -691,7 +732,7 @@ public class DashService extends Service {
                 float w = pPop.measureText(hintL) / 2f;
                 c.drawRect(tx - w, hy + 4, tx + w, hy + 6.5f, pGold);
             }
-            if (hintR != null) c.drawText(hintR, hintL != null ? right - q : cx, hy, pPop);
+            if (hintR != null) c.drawText(hintR, hintL != null ? right - q : (left + right) / 2f, hy, pPop);
         }
         pPop.setTextAlign(Paint.Align.LEFT);
     }
@@ -871,8 +912,7 @@ public class DashService extends Service {
         String songKey = nm == null ? "" : nm.title + "|" + nm.artist;
         if (!songKey.equals(lastSong)) {
             if (lastSong != null && nm != null && nm.playing && !nm.title.isEmpty() && msgPopups && callPhase == 0) {
-                notifTitle = "Now playing";
-                notifText = clip(nm.artist.isEmpty() ? nm.title : nm.title + " \u00b7 " + nm.artist, 120);
+                notifTitle = "Now Playing"; notifText = clip(nm.title, 60); notifSub = clip(nm.artist, 60); notifMusic = true;
                 notifTime = SystemClock.elapsedRealtime();
             }
             lastSong = songKey;
@@ -941,6 +981,7 @@ public class DashService extends Service {
         if (phase == 2 && callPhase != 2) callStart = now;
         if (phase == 0) { caller = ""; names.clear(); }
         boolean changed = phase != callPhase;
+        if (changed) RideLog.add("call: " + (phase == 1 ? "ringing" : phase == 2 ? "in call" : "ended") + " (phone state " + st + ", audio mode " + mode + ", name " + (caller.isEmpty() ? "unknown" : "known") + ")");
         callPhase = phase;
         if (changed) updatePhoneScreen();
     }
@@ -1047,7 +1088,7 @@ public class DashService extends Service {
     private void fakeMsg(String s) {
         if (s == null) return;
         String[] p = s.split("\\|", 2);
-        notifTitle = clip(p[0], 40); notifText = p.length > 1 ? clip(p[1], 120) : "";
+        notifTitle = clip(p[0], 40); notifText = p.length > 1 ? clip(p[1], 120) : ""; notifSub = ""; notifMusic = false;
         notifTime = SystemClock.elapsedRealtime();
     }
 
