@@ -32,7 +32,14 @@ public class MainActivity extends Activity {
     private nav.dash.Settings settings;
 
     static volatile boolean visible;
-    @Override protected void onResume() { super.onResume(); visible = true; }
+    @Override protected void onResume() { super.onResume(); visible = true; refreshMsgAccess(); }
+    private Button msgAccess;
+    private void refreshMsgAccess() {
+        if (msgAccess == null) return;
+        String on = android.provider.Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        boolean allowed = on != null && on.contains(getPackageName());
+        msgAccess.setText(allowed ? "Chat messages on the dash: allowed \u2713" : "Allow WhatsApp and chat messages on the dash");
+    }
     @Override protected void onPause() { super.onPause(); visible = false; }
 
     @Override protected void onCreate(Bundle b) {
@@ -116,8 +123,16 @@ public class MainActivity extends Activity {
         col.addView(btnRow);
         // --------------------------
 
-        col.addView(toggleRow("Dash turn circle", "Also show the turn on the dash's own circle (off: the turn card on the map)",
+        col.addView(toggleRow("Original turn arrow", "The dash draws its own Royal Enfield arrow and roundabout exits (off: our circle on the map). Applies at the next start.",
                 settings.dashTurnCircle(), settings::dashTurnCircle));
+        msgAccess = smallButton("Allow chat messages");
+        msgAccess.setBackground(round(CARD, dp(14))); msgAccess.setTextColor(INK);
+        msgAccess.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        LinearLayout.LayoutParams lpMsg = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)); lpMsg.topMargin = dp(6);
+        col.addView(msgAccess, lpMsg);
+        TextView msgHint = text("WhatsApp text only reaches the dash with notification access. If Android blocks it: App info > menu > Allow restricted settings.", 12, MUTED, false);
+        msgHint.setPadding(0, dp(4), 0, dp(10)); col.addView(msgHint);
+        refreshMsgAccess();
         col.addView(toggleRow("Save ride videos", "What the dash showed, as videos in your Gallery (Movies › Dash Nav)",
                 settings.record(), settings::record));
 
