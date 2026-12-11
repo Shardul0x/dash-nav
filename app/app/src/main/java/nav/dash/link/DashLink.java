@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+import nav.dash.RideLog;
 import javax.crypto.Cipher;
 
 /**
@@ -39,6 +40,8 @@ public final class DashLink {
     public interface Listener {
         void onState(State s, String detail);
         void onButton(int code);
+        /** The dash asked for a contact list (a = 0xAA) or the rider picked entry a (0..4) of it; list = 0x55/0xAA/0xBB/0xCC. */
+        default void onDashList(int a, int list) {}
         /** The rider tapped Cancel on Android's Wi-Fi prompt: treat as Stop. */
         default void onUserCancelled() {}
         /** Remember this dash (name + access-point MAC) for instant reconnects next time. */
@@ -111,6 +114,11 @@ public final class DashLink {
     /** Phone GPS state + heading for the dash's status icons and its compass view. */
     public void setGps(boolean fix, int headingDeg) { gpsFix = fix; heading = headingDeg; }
     public void setMedia(DashProtocol.Media m) { media = m; }
+    private volatile byte[] sessionAes;
+    /** AES-256 key of the running session (what the dash decrypts names and message text with), or null before the handshake. */
+    public byte[] sessionKey() { return sessionAes; }
+    /** Send several packets with a short gap (used for contact lists and SMS). */
+    public void sendAll(java.util.List<byte[]> packets, int gapMs) { for (byte[] p : packets) { send(p); sleep(gapMs); } }
     private volatile byte[] art; private volatile boolean artDirty; private String artTitle;
     /** Cover for the music widget (75x75 JPEG); null = none. Sent once per track and again after a reconnect. */
     public void setArt(byte[] jpeg) {
@@ -346,7 +354,7 @@ public final class DashLink {
             for (byte[] p : pk) { send(p); sleep(10); }
             if (a != loggedArt || now - artLoggedAt > 60_000) {
                 loggedArt = a; artLoggedAt = now;
-                nav.dash.RideLog.add("album art sent: " + a.length + " bytes in " + pk.size() + " packets");
+                RideLog.add("album art sent: " + a.length + " bytes in " + pk.size() + " packets");
             }
         }
     }
@@ -413,6 +421,8 @@ public final class DashLink {
             acksKey++; send(DashProtocol.ackKeyframe());
         } else if (t.type == 0x09 && t.sub == 0x04 && t.u8() == 0x55) {   // frame decoded
             acksFrame++; send(DashProtocol.ackFrame());
+        } else if (t.type == 0x09 && t.sub == 0x01 && t.value.length >= 2) {   // contact list request / pick
+            try { listener.onDashList(t.value[0] & 0xFF, t.value[1] & 0xFF); } catch (Exception ignored) {}
         } else if (t.type == 0x09 && t.sub == 0x00 && t.value.length > 0) {   // joystick / button
             int code = t.value[t.value.length - 1] & 0xFF;
             send(DashProtocol.buttonAck(code));
@@ -424,6 +434,7 @@ public final class DashLink {
     private byte[] keyPacket() {
         try {
             byte[] aes = new byte[32]; new SecureRandom().nextBytes(aes);
+            sessionAes = aes;
             byte[] name = ssid.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             byte[] payload = new byte[name.length + 32];
             System.arraycopy(name, 0, payload, 0, name.length); System.arraycopy(aes, 0, payload, name.length, 32);
