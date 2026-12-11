@@ -181,6 +181,35 @@ public final class DashProtocol {
         }
         String key() { return title + "\u0000" + album + "\u0000" + artist + "\u0000" + playing; }
     }
+    // ---- Call lists and SMS on the dash. Names, numbers and message text are AES-256-CBC encrypted with the
+    //      session key from the handshake (random 16-byte IV first), as the official app does. ----
+    public static final int LIST_FAVOURITE = 0x55, LIST_RECEIVED = 0xAA, LIST_MISSED = 0xBB, LIST_DIALED = 0xCC;
+    private static final int[] SMS_BODY = {0x24, 0x25, 0x26, 0x4E, 0x4F}, SMS_FROM = {0x27, 0x28, 0x29, 0x50, 0x51}, SMS_TIME = {0x2A, 0x2B, 0x2C, 0x52, 0x53};
+    private static final java.security.SecureRandom RNG = new java.security.SecureRandom();
+
+    /** IV(16) + AES-CBC(text bytes + one 0 byte). Characters above 254 become 0xFF (the dash font is single-byte). */
+    public static byte[] encText(String s, byte[] aesKey) {
+        try {
+            byte[] pt = new byte[s.length() + 1];
+            for (int i = 0; i < s.length(); i++) pt[i] = s.charAt(i) < 255 ? (byte) s.charAt(i) : (byte) 0xFF;
+            byte[] iv = new byte[16]; RNG.nextBytes(iv);
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(aesKey, "AES"), new javax.crypto.spec.IvParameterSpec(iv));
+            byte[] ct = c.doFinal(pt), out = new byte[16 + ct.length];
+            System.arraycopy(iv, 0, out, 0, 16); System.arraycopy(ct, 0, out, 16, ct.length);
+            return out;
+        } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
+    /** One of the 5 rows of a contact list the dash asked for (name or number). */
+    public static byte[] contactSlot(int slot, byte[] enc) { return build(tlv(0x05, 0x1C + slot, enc)); }
+    /** End of a contact list; the code says which list it was. */
+    public static byte[] listEnd(int list) { return build(tlv(0x05, 0x23, list)); }
+    public static byte[] missedCount(int n) { return build(u16(0x06, 0x0A, n)); }
+    public static byte[] unreadSms(int n) { return build(u16(0x06, 0x09, n)); }
+    public static byte[] smsBody(int slot, byte[] enc) { return build(tlv(0x05, SMS_BODY[slot], enc)); }
+    public static byte[] smsFrom(int slot, byte[] enc) { return build(tlv(0x05, SMS_FROM[slot], enc)); }
+    public static byte[] smsTime(int slot, byte[] enc) { return build(tlv(0x05, SMS_TIME[slot], enc)); }
+
     /**
      * Album art for the music widget (TLV 05 40). Image: 75x75 JPEG, quality 50. Sent in 1000-byte chunks:
      *   first : [00][total length, 2 bytes][first up to 1000 bytes]
