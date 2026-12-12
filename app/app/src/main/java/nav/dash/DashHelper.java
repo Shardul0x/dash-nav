@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
-import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
@@ -84,6 +83,25 @@ public class DashHelper extends IDashHelper.Stub {
         return "";
     }
 
+    /** Anything on the hidden display that is not Google Maps (e.g. the incoming-call screen) goes back to the phone. */
+    @Override public String evictStray(int displayId) {
+        java.util.regex.Pattern rp = java.util.regex.Pattern.compile("RootTask id=(\\d+).*displayId=(\\d+)");
+        java.util.regex.Pattern tp = java.util.regex.Pattern.compile("taskId=(\\d+): ([\\w.]+)/");
+        StringBuilder moved = new StringBuilder();
+        int root = -1, disp = -1; boolean other = false, maps = false;
+        for (String line : (sh("am stack list") + "\nRootTask id=-1 displayId=-1").split("\n")) {   // sentinel flushes the last root task
+            java.util.regex.Matcher r = rp.matcher(line);
+            if (r.find()) {
+                if (root >= 0 && disp == displayId && other && !maps) { sh("am display move-stack " + root + " 0"); moved.append(root).append(' '); }
+                root = Integer.parseInt(r.group(1)); disp = Integer.parseInt(r.group(2)); other = false; maps = false;
+                continue;
+            }
+            java.util.regex.Matcher t = tp.matcher(line);
+            if (t.find()) { if (t.group(2).equals("com.google.android.apps.maps")) maps = true; else other = true; }
+        }
+        return moved.toString().trim();
+    }
+
     /** Move a running app's root task (e.g. Google Maps mid-navigation) to another display. */
     @Override public String moveTask(int taskId, int displayId) {
         String r = sh("am display move-stack " + taskId + " " + displayId);
@@ -118,9 +136,12 @@ public class DashHelper extends IDashHelper.Stub {
 
     @Override public synchronized void release() { cleanup(); }
 
+
+
+
     // ---- live data for the dash: Maps navigation, calls, music (no notification access needed) ----
-    @Override public Bundle feed() {
-        Bundle b = new Bundle();
+    @Override public android.os.Bundle feed() {
+        android.os.Bundle b = new android.os.Bundle();
         NotifDump.Result r = NotifDump.parse(sh("dumpsys notification --noredact"));
         b.putBoolean("nav", r.nav); b.putString("title", r.title); b.putString("text", r.text); b.putString("sub", r.sub);
         b.putInt("progress", r.progress); b.putInt("max", r.max); b.putString("caller", r.caller);
@@ -158,7 +179,7 @@ public class DashHelper extends IDashHelper.Stub {
 
     private int lastArtId;
     /** Cover for the dash: 75x75, JPEG quality 50 (what the official app sends). Only when it changes. */
-    private void cover(android.media.MediaMetadata md, Bundle b) {
+    private void cover(android.media.MediaMetadata md, android.os.Bundle b) {
         try {
             android.graphics.Bitmap bm = md.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART);
             if (bm == null) bm = md.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART);
@@ -167,7 +188,7 @@ public class DashHelper extends IDashHelper.Stub {
             int id = System.identityHashCode(bm) * 31 + str(md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)).hashCode();
             if (id == lastArtId) return;
             android.graphics.Bitmap t = android.media.ThumbnailUtils.extractThumbnail(bm, 75, 75);
-            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
             t.compress(android.graphics.Bitmap.CompressFormat.JPEG, 50, o);
             lastArtId = id;
             b.putByteArray("art", o.toByteArray());
