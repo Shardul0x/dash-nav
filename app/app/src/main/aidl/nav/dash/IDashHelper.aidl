@@ -30,4 +30,6 @@ interface IDashHelper {
     void mediaAction(int action) = 10;
     /** Key injection limited to answer call / end call / wake. */
     void key(int code) = 11;
+    /** Move every task that is not Google Maps off the given display back to the phone; returns the root task ids moved. */
+    String evictStray(int displayId) = 12;
 }
