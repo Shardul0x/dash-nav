@@ -25,6 +25,11 @@ public class DashNotifListener extends NotificationListenerService {
         if (!DashService.active) return;
         Notification n = sbn.getNotification();
         if (n == null) return;
+        if (Notification.CATEGORY_CALL.equals(n.category) && n.extras != null) {          // incoming / ongoing call: who is it
+            CharSequence who = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+            if (who != null) DashService.noteCaller(who.toString().trim());
+            return;
+        }
         int skip = Notification.FLAG_ONGOING_EVENT | Notification.FLAG_GROUP_SUMMARY | Notification.FLAG_FOREGROUND_SERVICE;
         if ((n.flags & skip) != 0) return;
         String pkg = sbn.getPackageName();
