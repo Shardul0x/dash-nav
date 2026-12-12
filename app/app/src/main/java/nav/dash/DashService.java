@@ -124,6 +124,11 @@ public class DashService extends Service {
     private volatile long callStart, navLostAt, lastPowerAt, arrivedAt;
     private final long[] perf = new long[4];
     private volatile String caller = "";
+    private volatile Bitmap callerPhoto; private String photoKey = "";
+    private volatile long strayUntil, lastStrayCheck;
+    static volatile String listenerCaller = ""; static volatile long listenerCallerAt;
+    /** Caller name from the call notification (needs notification access). */
+    static void noteCaller(String who) { if (who != null && !who.isEmpty()) { listenerCaller = who; listenerCallerAt = SystemClock.elapsedRealtime(); } }
     private volatile DashProtocol.Media music;
     private volatile byte[] artJpeg;            // cover of the current track, 75x75 JPEG
     private volatile String lastSong = null;     // null until the first feed: no popup for the song already playing
@@ -134,6 +139,7 @@ public class DashService extends Service {
     private DisplayManager.DisplayListener phoneDisplay;
     private IDashHelper helper;
     private DashLink link;
+    private DashLists lists;           // the dash's phone and message screens
     private Encoder enc;
     private Paint frameFilter;
     private PowerManager.WakeLock wake, cpuWake;
@@ -276,15 +282,17 @@ public class DashService extends Service {
             final VideoRtp v = new VideoRtp(p -> { DashLink l = link; if (l != null) l.sendRtp(p); });
             if (settings.record()) video = new RideVideo(this);
             enc = new Encoder(v, video);
+            lists = new DashLists(this);
             DashLink.Config lc = settings.linkConfig();
             link = new DashLink(this, lc, this::navFields, new DashLink.Listener() {
                 @Override public void onState(DashLink.State s, String d) {
                     linkStatus = d; RideLog.add("dash link: " + s + " · " + d);
                     if (running) set(s == DashLink.State.STREAMING ? (mapsOnDash ? "On the dash" : "On the dash (waiting for navigation)") : "Waiting for the dash");
-                    if (s == DashLink.State.STREAMING) { v.waitForKeyframe(); if (enc != null) enc.keyframe(); }
+                    if (s == DashLink.State.STREAMING) { v.waitForKeyframe(); if (enc != null) enc.keyframe(); DashLists dl = lists; if (dl != null) dl.sendSms(link); }
                     updatePhoneScreen();
                 }
                 @Override public void onButton(int code) { button(code); }
+                @Override public void onDashList(int a, int list) { DashLists dl = lists; if (dl != null) dl.onDashEvent(link, a, list); }
                 @Override public void onDashLearned(String ssid, String bssid) { settings.dash(ssid, bssid); }
                 @Override public void onUserCancelled() { set("Cancelled"); running = false; }
             });
@@ -690,7 +698,7 @@ public class DashService extends Service {
         // Look of the official dash cards (Low Fuel / Remove Waypoint): white card, gold hairlines top and
         // bottom, centred dark text. It sits right of the turn circle; Now Playing shows the album cover.
         boolean buttons = hintL != null || hintR != null;
-        Bitmap cv = music ? cover() : null;
+        Bitmap cv = music ? cover() : (phase == 1 || phase == 2) ? callerPhoto : null;
         boolean rows3 = !line2.isEmpty() || cv != null;
         float r = OH * C_R, circleCy = OH - r - OH * C_GAP;
         float left = OW * C_X + r + OW * 0.03f, right = OW - OW * 0.07f;
@@ -704,7 +712,7 @@ public class DashService extends Service {
 
         float textLeft = left + inset;
         if (cv != null) {
-            float cs = h * 0.62f, cl = left + inset * 1.4f, ct = top + (h - cs) / 2f;
+            float cs = h * (buttons ? 0.50f : 0.62f), cl = left + inset * 1.4f, ct = buttons ? top + h * 0.17f : top + (h - cs) / 2f;
             c.drawRect(cl - 2, ct - 2, cl + cs + 2, ct + cs + 2, pGold);
             c.drawBitmap(cv, null, new RectF(cl, ct, cl + cs, ct + cs), null);
             textLeft = cl + cs + inset;
@@ -725,14 +733,14 @@ public class DashService extends Service {
 
         if (buttons) {
             pPop.setTextSize(OH * 0.06f);
-            float hy = bottom - h * 0.20f, q = (right - left) / 4f;
+            float hy = bottom - h * 0.20f, q = (right - inset - textLeft) / 4f;
             if (hintL != null) {
-                float tx = left + q;                       // the default choice is underlined
+                float tx = textLeft + q;                   // the default choice is underlined
                 c.drawText(hintL, tx, hy, pPop);
                 float w = pPop.measureText(hintL) / 2f;
                 c.drawRect(tx - w, hy + 4, tx + w, hy + 6.5f, pGold);
             }
-            if (hintR != null) c.drawText(hintR, hintL != null ? right - q : (left + right) / 2f, hy, pPop);
+            if (hintR != null) c.drawText(hintR, hintL != null ? right - inset - q : (textLeft + right - inset) / 2f, hy, pPop);
         }
         pPop.setTextAlign(Paint.Align.LEFT);
     }
@@ -930,7 +938,22 @@ public class DashService extends Service {
             } else if (nav) navLostAt = 0;
         }
         call(b);
+        // An incoming call can open the phone's call screen on the hidden display and cover the map: send it back to the phone.
+        if (displayId >= 0 && mapsOnDash && !movingMaps) {
+            if (callPhase != 0) strayUntil = now + 8000;
+            if (now < strayUntil && now - lastStrayCheck > 700) {
+                lastStrayCheck = now;
+                try {
+                    String moved = hp.evictStray(displayId);
+                    if (!moved.isEmpty()) {
+                        RideLog.add("call screen was on the dash: moved back to the phone");
+                        resumeMaps(hp); Encoder ek = enc; if (ek != null) ek.keyframe();
+                    }
+                } catch (RemoteException ignored) {}
+            }
+        }
         messages(b);
+        DashLists dls = lists; if (dls != null) dls.refreshSms(link, now);
         String pkg = b.getString("mediaPkg");
         music = pkg == null ? null : new DashProtocol.Media(b.getString("song", ""), b.getString("album", ""), b.getString("artist", ""), b.getBoolean("playing"));
         byte[] na = b.getByteArray("art");
@@ -991,6 +1014,22 @@ public class DashService extends Service {
         return name;
     }
 
+    /** Contact photo for the call card (needs the contacts permission). */
+    private Bitmap loadPhoto(String key) {
+        if (key.isEmpty() || checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null;
+        try {
+            boolean num = looksLikeNumber(key);
+            Uri u = Uri.withAppendedPath(num ? android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI : android.provider.ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(key));
+            String col = num ? android.provider.ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI : android.provider.ContactsContract.Contacts.PHOTO_THUMBNAIL_URI;
+            try (android.database.Cursor c = getContentResolver().query(u, new String[]{col}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) {
+                    try (InputStream in = getContentResolver().openInputStream(Uri.parse(c.getString(0)))) { return BitmapFactory.decodeStream(in); }
+                }
+            }
+        } catch (Exception e) { Log.w(TAG, "contact photo", e); }
+        return null;
+    }
+
     private String callerLabel() { return caller.isEmpty() ? "Unknown caller" : caller; }
     private String duration() {
         long s = Math.max(0, (System.currentTimeMillis() - callStart) / 1000);
@@ -1006,10 +1045,15 @@ public class DashService extends Service {
                 : (st == 2 || mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION) ? 2 : 0;
         String who = b.getString("caller", "");
         if (who.isEmpty()) who = b.getString("number", "");
+        if (who.isEmpty() && phase != 0 && SystemClock.elapsedRealtime() - listenerCallerAt < 60_000) who = listenerCaller;
+        String rawWho = who;
         if (looksLikeNumber(who)) { String name = contactName(who); if (name != null) who = name; }
-        if (!who.isEmpty()) caller = who;
+        if (!who.isEmpty()) {
+            caller = who;
+            if (!rawWho.equals(photoKey)) { photoKey = rawWho; callerPhoto = loadPhoto(rawWho); }
+        }
         if (phase == 2 && callPhase != 2) callStart = now;
-        if (phase == 0) { caller = ""; names.clear(); }
+        if (phase == 0) { caller = ""; names.clear(); callerPhoto = null; photoKey = ""; }
         boolean changed = phase != callPhase;
         if (changed) RideLog.add("call: " + (phase == 1 ? "ringing" : phase == 2 ? "in call" : "ended") + " (phone state " + st + ", audio mode " + mode + ", name " + (caller.isEmpty() ? "unknown" : "known") + ")");
         callPhase = phase;
