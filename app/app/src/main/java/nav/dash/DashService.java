@@ -329,11 +329,16 @@ public class DashService extends Service {
                 long tD = SystemClock.elapsedRealtimeNanos();
                 perf[0] += tB - tA; perf[1] += tC - tB; perf[2] += tD - tC; perf[3]++;
                 if (perf[3] == 24) { Log.i(TAG, String.format(Locale.US, "perf ms/frame: acquire %.1f lock %.1f draw+post %.1f · target %d fps", perf[0] / 24e6, perf[1] / 24e6, perf[2] / 24e6, fps)); perf[0] = perf[1] = perf[2] = perf[3] = 0; }
-                if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s", fps, feedMs, batteryTemp(), detail)); }
+                boolean lostNow = lastFix > 0 && t0 - lastFix > 8_000;            // the phone has had no GPS fix for 8 s
+                if (lostNow != gpsLost) {
+                    gpsLost = lostNow;
+                    RideLog.add(lostNow ? "gps: no fix for 8 s (phone screen " + (panelOff ? "off" : "on") + ", " + gpsInfo() + ")" : "gps: fix back (" + gpsInfo() + ")");
+                }
+                if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s \u00b7 %s \u00b7 phone screen %s", fps, feedMs, batteryTemp(), detail, gpsInfo(), panelOff ? "off" : "on")); }
                 if (MainActivity.visible && t0 - lastSnap > 3_000) { snapshot(frame, overlay, nav); lastSnap = t0; }
                 if (video != null && t0 - videoAt > (BuildConfig.DEBUG ? 60_000 : 5 * 60_000)) { enc.rotate(new RideVideo(this)); videoAt = t0; }
                 if (mapsOnDash && t0 - lastBlackCheck >= 2_000) { lastBlackCheck = t0; checkMapsDrawing(frame, t0); }
-                if (mapsOnDash && nav.active() && t0 - lastNewImg > 12_000 && t0 - lastKick > 12_000) {   // frozen picture
+                if (mapsOnDash && nav.active() && !gpsLost && t0 - lastNewImg > 12_000 && t0 - lastKick > 12_000) {   // no GPS = Maps legitimately stands still: do not relaunch it   // frozen picture
                     lastKick = t0; RideLog.add("maps: no new frames for 12 s, bringing it back");
                     IDashHelper hk = helper; if (hk != null) resumeMaps(hk);
                     Encoder ek = enc; if (ek != null) ek.keyframe();
@@ -745,6 +750,20 @@ public class DashService extends Service {
         pPop.setTextAlign(Paint.Align.LEFT);
     }
 
+    /** The map can freeze while Maps waits for a position: tell the rider instead of letting them follow a stale map. */
+    private void drawGpsWarning(Canvas c) {
+        float w = OW * 0.50f, h = OH * 0.22f, left = (OW - w) / 2f, top = OH * 0.10f;
+        c.drawRoundRect(left, top, left + w, top + h, 6, 6, pPopBg);
+        c.drawRect(left + 8, top + h * 0.10f, left + w - 8, top + h * 0.10f + 2.5f, pGold);
+        c.drawRect(left + 8, top + h * 0.90f - 2.5f, left + w - 8, top + h * 0.90f, pGold);
+        pPop.setTextAlign(Paint.Align.CENTER);
+        pPop.setColor(0xFFC62828); pPop.setTextSize(OH * 0.075f);
+        c.drawText("GPS lost", left + w / 2f, top + h * 0.52f, pPop);
+        pPop.setColor(0xFF444444); pPop.setTextSize(OH * 0.050f);
+        c.drawText("map may be out of date", left + w / 2f, top + h * 0.78f, pPop);
+        pPop.setTextAlign(Paint.Align.LEFT);
+    }
+
     private void paintFrame(Canvas c, Bitmap frame, NavState.Nav nav, Overlay overlay, Paint filter, Rect dst) {
         c.drawColor(Color.BLACK);
         initPaints();
@@ -756,6 +775,7 @@ public class DashService extends Service {
             else c.drawColor(0xFF39424A);
             if (!settings.dashTurnCircle()) drawTurnCircle(c, nv);   // dash draws its own circle when that setting is on
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
+            if (gpsLost) drawGpsWarning(c);
             drawPopup(c);
         } else {
             overlay.drawIdle(c, wallpaper(), clock(), mapsOnDash ? "Navigation ended" : "Start navigation in Google Maps");
@@ -1106,6 +1126,12 @@ public class DashService extends Service {
     }
 
     private android.location.LocationListener gps;
+    private android.location.GnssStatus.Callback gnss;
+    private volatile float lastAccuracy = -1; private volatile int satsUsed, satsSeen; private volatile boolean gpsLost;
+    private String gpsInfo() {
+        long age = lastFix == 0 ? -1 : (SystemClock.elapsedRealtime() - lastFix) / 1000;
+        return String.format(Locale.US, "gps age %d s, accuracy %.0f m, satellites %d/%d", age, lastAccuracy, satsUsed, satsSeen);
+    }
     private volatile long lastFix; private volatile int heading;
     private volatile double travelled;                 // metres moved since start, from GPS
     private android.location.Location prevLoc;
@@ -1123,7 +1149,7 @@ public class DashService extends Service {
     private void startGps() {
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
         gps = loc -> {
-            lastFix = SystemClock.elapsedRealtime();
+            lastFix = SystemClock.elapsedRealtime(); lastAccuracy = loc.getAccuracy();
             if (loc.hasBearing() && loc.hasSpeed() && loc.getSpeed() > 1.5f) heading = Math.round(loc.getBearing());
             speedKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0;
             android.location.Location p = prevLoc; prevLoc = loc;
@@ -1135,6 +1161,16 @@ public class DashService extends Service {
         };
         try { getSystemService(android.location.LocationManager.class).requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000, 0, gps, Looper.getMainLooper()); }
         catch (Exception e) { Log.w(TAG, "gps", e); }
+        try {                                                   // how many satellites are really used: tells weak signal from a software problem
+            gnss = new android.location.GnssStatus.Callback() {
+                @Override public void onSatelliteStatusChanged(android.location.GnssStatus st) {
+                    int used = 0;
+                    for (int i = 0; i < st.getSatelliteCount(); i++) if (st.usedInFix(i)) used++;
+                    satsUsed = used; satsSeen = st.getSatelliteCount();
+                }
+            };
+            getSystemService(android.location.LocationManager.class).registerGnssStatusCallback(getMainExecutor(), gnss);
+        } catch (Exception e) { Log.w(TAG, "gnss", e); }
     }
 
     private void fakeCall(String name) {
@@ -1172,6 +1208,7 @@ public class DashService extends Service {
         if (screenOff != null) { try { unregisterReceiver(screenOff); } catch (Exception ignored) {} screenOff = null; }
         if (phoneDisplay != null) { getSystemService(DisplayManager.class).unregisterDisplayListener(phoneDisplay); phoneDisplay = null; }
         if (gps != null) { try { getSystemService(android.location.LocationManager.class).removeUpdates(gps); } catch (Exception ignored) {} gps = null; }
+        if (gnss != null) { try { getSystemService(android.location.LocationManager.class).unregisterGnssStatusCallback(gnss); } catch (Exception ignored) {} gnss = null; }
         try { if (helper != null) helper.release(); } catch (Exception ignored) {}
         try { Shizuku.unbindUserService(args, conn, true); } catch (Exception ignored) {}
         if (wake != null && wake.isHeld()) wake.release();
