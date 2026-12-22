@@ -12,7 +12,7 @@ android {
     namespace = "nav.dash"
     compileSdk = 36
     defaultConfig {
-        applicationId = "nav.dash"
+        applicationId = "nav.dash2"
         minSdk = 34
         targetSdk = 36
         versionCode = 5
