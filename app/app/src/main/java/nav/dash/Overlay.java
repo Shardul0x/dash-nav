@@ -85,6 +85,22 @@ final class Overlay {
         white.setAlpha(190); c.drawText(s.arrive, tx, cy + 23, white); white.setAlpha(255);
     }
 
+    /** Small ETA chip at the bottom right of the map, just above the dash's gold band: time left, km left, arrival time. */
+    void drawEtaChip(Canvas c, NavState.Nav s) {
+        if (!s.active() || s.arrive.isEmpty()) return;
+        String mins = minutesLeft(s.arrive);
+        String km = s.leftM >= 0 ? String.format(Locale.US, s.leftM >= 10_000 ? "%.0f km" : "%.1f km", s.leftM / 1000.0) : "";
+        text(mint, bold, 13); text(white, bold, 11);
+        float pad = 7, gap = 6, h = 20;
+        float cw = pad + (mins.isEmpty() ? 0 : mint.measureText(mins) + gap) + (km.isEmpty() ? 0 : white.measureText(km) + gap) + white.measureText(s.arrive) + pad;
+        float cy = H - 5 - h, right = W / 2f + halfChord(cy + h / 2f) - 14, cx = right - cw;
+        c.drawRoundRect(new RectF(cx, cy, cx + cw, cy + h), 8, 8, chip);
+        float tx = cx + pad;
+        if (!mins.isEmpty()) { c.drawText(mins, tx, cy + 15, mint); tx += mint.measureText(mins) + gap; }
+        if (!km.isEmpty()) { c.drawText(km, tx, cy + 14.5f, white); tx += white.measureText(km) + gap; }
+        white.setAlpha(190); c.drawText(s.arrive, tx, cy + 14.5f, white); white.setAlpha(255);
+    }
+
     private void text(Paint p, Typeface t, float size) { p.setTypeface(t); p.setTextSize(size); }
     static String shorten(String t, int n) { return t.length() <= n ? t : t.substring(0, n - 1) + "…"; }
 
