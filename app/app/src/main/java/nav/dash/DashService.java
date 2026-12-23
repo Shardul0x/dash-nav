@@ -74,6 +74,8 @@ public class DashService extends Service {
     static volatile boolean notifMusic;
     static volatile long notifTime = 0;
     static volatile boolean msgPopups = true;
+    // Power button: true = the phone sleeps normally (what the original Dash Nav 1.0.1 does), false = wake it again and switch only the panel off
+    private volatile boolean sleepMode = true;
 
     // Messages come from the Shizuku helper's `dumpsys notification` (same path as Maps and calls):
     // no notification-access permission. Anything already in the tray at start is not announced.
@@ -126,6 +128,9 @@ public class DashService extends Service {
     private volatile String caller = "";
     private volatile Bitmap callerPhoto; private String photoKey = "";
     private volatile long strayUntil, lastStrayCheck;
+    private volatile long lastLeftM = -1;                    // remaining distance when navigation was last active
+    private volatile long lastContinueTry; private volatile int continueTries;
+    private volatile long dashUiUntil;                       // the dash is showing its own screens (contact lists...): joystick is theirs
     static volatile String listenerCaller = ""; static volatile long listenerCallerAt;
     /** Caller name from the call notification (needs notification access). */
     static void noteCaller(String who) { if (who != null && !who.isEmpty()) { listenerCaller = who; listenerCallerAt = SystemClock.elapsedRealtime(); } }
@@ -180,6 +185,7 @@ public class DashService extends Service {
         SharedPreferences prefs = getSharedPreferences("dash_perf", MODE_PRIVATE);
         latencyMode = prefs.getInt("latency_mode", 1);
         msgPopups = prefs.getBoolean("msg_popups", true);
+        sleepMode = prefs.getBoolean("screen_sleep_v1", true);
 
         if (intent != null && intent.hasExtra("latency_mode")) {
             int reqMode = Math.max(0, Math.min(2, intent.getIntExtra("latency_mode", 1)));
@@ -238,6 +244,7 @@ public class DashService extends Service {
             for (int i = 0; i < Math.min(8, st.length); i++) RideLog.add("    at " + st[i]);
             if (prevHandler != null) prevHandler.uncaughtException(t, e);
         });
+        RideLog.add("screen off mode: " + (sleepMode ? "phone sleeps normally (original)" : "panel off, phone kept awake"));
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
         Shizuku.bindUserService(args, conn);
         watchPowerButton();
@@ -292,7 +299,7 @@ public class DashService extends Service {
                     updatePhoneScreen();
                 }
                 @Override public void onButton(int code) { button(code); }
-                @Override public void onDashList(int a, int list) { DashLists dl = lists; if (dl != null) dl.onDashEvent(link, a, list); }
+                @Override public void onDashList(int a, int list) { dashUiUntil = SystemClock.elapsedRealtime() + 20_000; DashLists dl = lists; if (dl != null) dl.onDashEvent(link, a, list); }
                 @Override public void onDashLearned(String ssid, String bssid) { settings.dash(ssid, bssid); }
                 @Override public void onUserCancelled() { set("Cancelled"); running = false; }
             });
@@ -332,9 +339,9 @@ public class DashService extends Service {
                 boolean lostNow = lastFix > 0 && t0 - lastFix > 8_000;            // the phone has had no GPS fix for 8 s
                 if (lostNow != gpsLost) {
                     gpsLost = lostNow;
-                    RideLog.add(lostNow ? "gps: no fix for 8 s (phone screen " + (panelOff ? "off" : "on") + ", " + gpsInfo() + ")" : "gps: fix back (" + gpsInfo() + ")");
+                    RideLog.add(lostNow ? "gps: no fix for 8 s (phone screen " + screenLabel() + ", " + gpsInfo() + ")" : "gps: fix back (" + gpsInfo() + ")");
                 }
-                if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s \u00b7 %s \u00b7 phone screen %s", fps, feedMs, batteryTemp(), detail, gpsInfo(), panelOff ? "off" : "on")); }
+                if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s \u00b7 %s \u00b7 phone screen %s", fps, feedMs, batteryTemp(), detail, gpsInfo(), screenLabel())); }
                 if (MainActivity.visible && t0 - lastSnap > 3_000) { snapshot(frame, overlay, nav); lastSnap = t0; }
                 if (video != null && t0 - videoAt > (BuildConfig.DEBUG ? 60_000 : 5 * 60_000)) { enc.rotate(new RideVideo(this)); videoAt = t0; }
                 if (mapsOnDash && t0 - lastBlackCheck >= 2_000) { lastBlackCheck = t0; checkMapsDrawing(frame, t0); }
@@ -465,9 +472,19 @@ public class DashService extends Service {
         finally { movingMaps = false; }
     }
 
+    /** Tap Maps' "Continue" button on the hidden display (next stop of a multi-stop route). */
+    private void pressContinue() {
+        IDashHelper hp = helper; if (hp == null || displayId < 0) return;
+        try {
+            String r = hp.tapText(displayId, "Continue|Resume navigation|Resume");
+            if (!r.equals("none") || continueTries <= 1) RideLog.add("continue to next stop: " + r);
+        } catch (Exception e) { RideLog.add("continue to next stop failed: " + e); }
+    }
+
     private void giveBack() {
         IDashHelper hp = helper; if (hp == null || !mapsOnDash || movingMaps) return;
         movingMaps = true;
+        RideLog.add("maps given back to the phone");
         try {
             String[] task = hp.mapsTask().trim().split(" ");
             if (task.length == 2 && Integer.parseInt(task[1]) == displayId) hp.moveTask(Integer.parseInt(task[0]), 0);
@@ -517,7 +534,7 @@ public class DashService extends Service {
     static final float TURN_FULL_M = 400f;          // arrow starts filling here
     static final float C_R = 0.195f, C_X = 0.19f, C_GAP = 0.10f;   // turn circle: bottom-left, fractions of canvas
     static final long POPUP_MS = 8000;              // call-connected / message popup lifetime
-    static final long FEED_MS = 500;                // helper poll period (calls/nav text reach the dash within this)
+    static final long FEED_MS = 1000, FEED_CALL_MS = 400;   // helper poll period: 1 s like the original app, faster only around calls
     private volatile long feedMs;                   // last helper feed() duration, for the stats log
 
     private void initPaints() {
@@ -774,6 +791,7 @@ public class DashService extends Service {
             if (frame != null) c.drawBitmap(frame, cropRect, dst, filter);   // Google Maps layer, aspect untouched
             else c.drawColor(0xFF39424A);
             if (!settings.dashTurnCircle()) drawTurnCircle(c, nv);   // dash draws its own circle when that setting is on
+            overlay.drawEtaChip(c, nv);                               // small ETA chip, bottom right
             if (settings.rpmBar()) overlay.drawRpm(c, currentRpm(), settings.rpmMax(), settings.rpmRedline(), mapDark);
             if (gpsLost) drawGpsWarning(c);
             drawPopup(c);
@@ -800,8 +818,8 @@ public class DashService extends Service {
     private String[] menuItems() {
         switch (menuLevel) {
             case 1: return new String[]{"Play / Pause", "Next song", "Previous song", "Volume up", "Volume down", "\u25C0 Back"};
-            case 2: return new String[]{"Map quality: " + latencyLabel(latencyMode), "Phone screen: toggle", "\u25C0 Back"};
-            default: return new String[]{"Music \u25B8", "Display \u25B8", "Popups: " + (msgPopups ? "on" : "off"), "Exit navigation", "Home"};
+            case 2: return new String[]{"Map quality: " + latencyLabel(latencyMode), "Phone screen: toggle", "Power button: " + (sleepMode ? "sleep" : "panel off"), "\u25C0 Back"};
+            default: return new String[]{"Music \u25B8", "Display \u25B8", "Continue next stop", "Popups: " + (msgPopups ? "on" : "off"), "Exit navigation", "Home"};
         }
     }
     private void closeMenu() { menuOpen = false; menuLevel = 0; menuSel = 0; baseGuardUntil = SystemClock.elapsedRealtime() + 3000; }
@@ -862,6 +880,11 @@ public class DashService extends Service {
         long now = SystemClock.elapsedRealtime();
         int d = dir(code);
         if (d == 0) return;
+        if (now < dashUiUntil && !menuOpen && callPhase == 0) {          // the dash is showing its contact / message lists: these presses are for it
+            dashUiUntil = now + 15_000;
+            RideLog.add("joystick left to the dash screen");
+            return;
+        }
         boolean up = d == D_UP, down = d == D_DOWN, left = d == D_LEFT, right = d == D_RIGHT, centre = d == D_CENTER;
 
         try {
@@ -915,17 +938,22 @@ public class DashService extends Service {
                 switch (i) {
                     case 0: applyLatencyMode((latencyMode + 1) % 3, true); break;
                     case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
+                    case 2:
+                        sleepMode = !sleepMode;
+                        getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("screen_sleep_v1", sleepMode).apply();
+                        badge(sleepMode ? "Power: phone sleeps" : "Power: panel off"); break;
                     default: menuLevel = 0; menuSel = 1; break;
                 }
             } else {
                 switch (i) {
                     case 0: menuLevel = 1; menuSel = 0; break;
                     case 1: menuLevel = 2; menuSel = 0; break;
-                    case 2:
+                    case 2: badge("Continuing\u2026"); new Thread(this::pressContinue, "dash-continue").start(); break;
+                    case 3:
                         msgPopups = !msgPopups;
                         getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("msg_popups", msgPopups).apply();
                         badge(msgPopups ? "Popups on" : "Popups off"); break;
-                    case 3: closeMenu(); giveBack(); running = false; break;
+                    case 4: closeMenu(); giveBack(); running = false; break;
                     default: closeMenu(); break;       // Home
                 }
             }
@@ -936,7 +964,8 @@ public class DashService extends Service {
         while (running && !Thread.currentThread().isInterrupted()) {
             long t = SystemClock.elapsedRealtime();
             feedOnce();
-            SystemClock.sleep(Math.max(100, FEED_MS - (SystemClock.elapsedRealtime() - t)));
+            long period = (callPhase != 0 || SystemClock.elapsedRealtime() < strayUntil) ? FEED_CALL_MS : FEED_MS;
+            SystemClock.sleep(Math.max(100, period - (SystemClock.elapsedRealtime() - t)));
         }
     }
 
@@ -952,10 +981,18 @@ public class DashService extends Service {
         boolean nav = NavState.current.active() && !(arriving && now - arrivedAt > 45_000);
         if (displayId >= 0 && running && feeder != null) {
             if (nav && !mapsOnDash && !movingMaps) new Thread(this::takeOver, "dash-takeover").start();
+            if (nav && NavState.current.leftM >= 0) lastLeftM = NavState.current.leftM;
             if (!nav && mapsOnDash && !movingMaps) {
-                if (navLostAt == 0) navLostAt = now;
-                else if (now - navLostAt > 20_000) new Thread(this::giveBack, "dash-giveback").start();
-            } else if (nav) navLostAt = 0;
+                boolean stop = lastLeftM > 300;                  // route not finished: probably an intermediate stop, Maps waits for "Continue"
+                if (navLostAt == 0) {
+                    navLostAt = now; continueTries = 0;
+                    RideLog.add("navigation info gone (" + (stop ? "route not finished, waiting at a stop" : "arrived") + ")");
+                } else if (stop && continueTries < 20 && now - navLostAt > 3_000 && now - lastContinueTry > 8_000) {
+                    lastContinueTry = now; continueTries++;
+                    new Thread(this::pressContinue, "dash-continue").start();
+                }
+                if (navLostAt != 0 && now - navLostAt > (stop ? 180_000 : 20_000)) new Thread(this::giveBack, "dash-giveback").start();
+            } else if (nav) { if (navLostAt != 0) RideLog.add("navigation continues"); navLostAt = 0; }
         }
         call(b);
         // An incoming call can open the phone's call screen on the hidden display and cover the map: send it back to the phone.
@@ -1110,6 +1147,7 @@ public class DashService extends Service {
         long now = SystemClock.elapsedRealtime();
         if (!running || now - lastPowerAt < 1500) return;
         lastPowerAt = now;
+        if (sleepMode) { RideLog.add("power button: phone sleeps normally"); return; }
         final boolean wasDark = panelOff;
         new Thread(() -> {
             IDashHelper hp = helper; if (hp == null) return;
@@ -1128,9 +1166,18 @@ public class DashService extends Service {
     private android.location.LocationListener gps;
     private android.location.GnssStatus.Callback gnss;
     private volatile float lastAccuracy = -1; private volatile int satsUsed, satsSeen; private volatile boolean gpsLost;
+    /** What the phone's screen is really doing, for the log. */
+    private String screenLabel() {
+        if (panelOff) return "off (panel)";
+        android.view.Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        return d != null && d.getState() != Display.STATE_ON ? "off (sleep)" : "on";
+    }
+
     private String gpsInfo() {
         long age = lastFix == 0 ? -1 : (SystemClock.elapsedRealtime() - lastFix) / 1000;
-        return String.format(Locale.US, "gps age %d s, accuracy %.0f m, satellites %d/%d", age, lastAccuracy, satsUsed, satsSeen);
+        PowerManager pm = getSystemService(PowerManager.class);
+        return String.format(Locale.US, "gps age %d s, accuracy %.0f m, satellites %d/%d, battery saver %s, location mode %d", age, lastAccuracy, satsUsed, satsSeen,
+                pm.isPowerSaveMode() ? "ON" : "off", pm.getLocationPowerSaveMode());
     }
     private volatile long lastFix; private volatile int heading;
     private volatile double travelled;                 // metres moved since start, from GPS
