@@ -83,6 +83,25 @@ public class DashHelper extends IDashHelper.Stub {
         return "";
     }
 
+    /** Maps stops at every intermediate stop and waits for a tap on "Continue": find that button and tap it. */
+    @Override public String tapText(int displayId, String words) {
+        try {
+            String f = "/data/local/tmp/dashnav_ui.xml";
+            sh("rm -f " + f);
+            sh("uiautomator dump --display " + displayId + " " + f);
+            String xml = sh("cat " + f);
+            if (xml == null || !xml.contains("<node")) return "error: no screen dump";
+            StringBuilder alt = new StringBuilder();
+            for (String w : words.split("\\|")) { if (alt.length() > 0) alt.append('|'); alt.append(java.util.regex.Pattern.quote(w.trim())); }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(?:text|content-desc)=\"(?:" + alt + ")\"[^>]*?bounds=\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\"", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(xml);
+            if (!m.find()) return "none";
+            int x = (Integer.parseInt(m.group(1)) + Integer.parseInt(m.group(3))) / 2, y = (Integer.parseInt(m.group(2)) + Integer.parseInt(m.group(4))) / 2;
+            sh("input -d " + displayId + " tap " + x + " " + y);
+            return "ok " + x + " " + y;
+        } catch (Throwable t) { return "error: " + t; }
+    }
+
     /** Anything on the hidden display that is not Google Maps (e.g. the incoming-call screen) goes back to the phone. */
     @Override public String evictStray(int displayId) {
         java.util.regex.Pattern rp = java.util.regex.Pattern.compile("RootTask id=(\\d+).*displayId=(\\d+)");
