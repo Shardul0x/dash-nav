@@ -1,3 +1,4 @@
+
 package nav.dash;
 
 import android.view.Surface;
@@ -32,4 +33,6 @@ interface IDashHelper {
     void key(int code) = 11;
     /** Move every task that is not Google Maps off the given display back to the phone; returns the root task ids moved. */
     String evictStray(int displayId) = 12;
+    /** Tap the first button on that display whose text matches one of the |-separated words (e.g. "Continue|Resume"); returns "ok x y", "none" or "error: ...". */
+    String tapText(int displayId, String words) = 13;
 }
