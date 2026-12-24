@@ -74,8 +74,8 @@ public class DashService extends Service {
     static volatile boolean notifMusic;
     static volatile long notifTime = 0;
     static volatile boolean msgPopups = true;
-    // Power button: true = the phone sleeps normally (what the original Dash Nav 1.0.1 does), false = wake it again and switch only the panel off
-    private volatile boolean sleepMode = true;
+    // Power button: true = the phone sleeps normally (the original 1.0.1 way: Maps' picture freezes for 1-2 min after each sleep), false = wake it again and switch only the panel off (default)
+    private volatile boolean sleepMode = false;
 
     // Messages come from the Shizuku helper's `dumpsys notification` (same path as Maps and calls):
     // no notification-access permission. Anything already in the tray at start is not announced.
@@ -185,7 +185,7 @@ public class DashService extends Service {
         SharedPreferences prefs = getSharedPreferences("dash_perf", MODE_PRIVATE);
         latencyMode = prefs.getInt("latency_mode", 1);
         msgPopups = prefs.getBoolean("msg_popups", true);
-        sleepMode = prefs.getBoolean("screen_sleep_v1", true);
+        sleepMode = prefs.getBoolean("screen_sleep_v2", false);
 
         if (intent != null && intent.hasExtra("latency_mode")) {
             int reqMode = Math.max(0, Math.min(2, intent.getIntExtra("latency_mode", 1)));
@@ -244,7 +244,7 @@ public class DashService extends Service {
             for (int i = 0; i < Math.min(8, st.length); i++) RideLog.add("    at " + st[i]);
             if (prevHandler != null) prevHandler.uncaughtException(t, e);
         });
-        RideLog.add("screen off mode: " + (sleepMode ? "phone sleeps normally (original)" : "panel off, phone kept awake"));
+        RideLog.add("screen off mode: " + (sleepMode ? "phone sleeps normally" : "panel off, phone kept awake (default)"));
         RideLog.add("start · latency mode " + latencyLabel(latencyMode) + " (" + vw + "x" + vh + ") · destination " + (dest == null ? "none" : "typed"));
         Shizuku.bindUserService(args, conn);
         watchPowerButton();
@@ -940,7 +940,7 @@ public class DashService extends Service {
                     case 1: riderDark = !panelOff; updatePhoneScreen(); badge(riderDark ? "Phone screen off" : "Phone screen on"); break;
                     case 2:
                         sleepMode = !sleepMode;
-                        getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("screen_sleep_v1", sleepMode).apply();
+                        getSharedPreferences("dash_perf", MODE_PRIVATE).edit().putBoolean("screen_sleep_v2", sleepMode).apply();
                         badge(sleepMode ? "Power: phone sleeps" : "Power: panel off"); break;
                     default: menuLevel = 0; menuSel = 1; break;
                 }
@@ -1176,8 +1176,13 @@ public class DashService extends Service {
     private String gpsInfo() {
         long age = lastFix == 0 ? -1 : (SystemClock.elapsedRealtime() - lastFix) / 1000;
         PowerManager pm = getSystemService(PowerManager.class);
-        return String.format(Locale.US, "gps age %d s, accuracy %.0f m, satellites %d/%d, battery saver %s, location mode %d", age, lastAccuracy, satsUsed, satsSeen,
-                pm.isPowerSaveMode() ? "ON" : "off", pm.getLocationPowerSaveMode());
+        Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int plug = bi == null ? 0 : bi.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0);
+        int lvl = bi == null ? -1 : bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+        String charge = plug == 0 ? "not charging" : (plug & android.os.BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 ? "WIRELESS charging"
+                : (plug & android.os.BatteryManager.BATTERY_PLUGGED_AC) != 0 ? "AC charging" : "USB charging";
+        return String.format(Locale.US, "gps age %d s, accuracy %.0f m, satellites %d/%d, battery saver %s, location mode %d, %s, battery %d%%", age, lastAccuracy, satsUsed, satsSeen,
+                pm.isPowerSaveMode() ? "ON" : "off", pm.getLocationPowerSaveMode(), charge, lvl);
     }
     private volatile long lastFix; private volatile int heading;
     private volatile double travelled;                 // metres moved since start, from GPS
