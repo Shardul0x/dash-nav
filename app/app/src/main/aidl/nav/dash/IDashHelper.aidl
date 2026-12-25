@@ -35,4 +35,6 @@ interface IDashHelper {
     String evictStray(int displayId) = 12;
     /** Tap the first button on that display whose text matches one of the |-separated words (e.g. "Continue|Resume"); returns "ok x y", "none" or "error: ...". */
     String tapText(int displayId, String words) = 13;
+    /** GPS reports no satellites for a long time. Level 1: refresh time and satellite data. Level 2: also switch location off and on (restarts the GPS chip). */
+    String gpsKick(int level) = 14;
 }
