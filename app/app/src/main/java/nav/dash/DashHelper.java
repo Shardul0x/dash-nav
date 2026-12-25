@@ -83,6 +83,20 @@ public class DashHelper extends IDashHelper.Stub {
         return "";
     }
 
+    /** GPS stuck without satellites: level 1 refreshes time and satellite assistance data, level 2 also toggles location off/on. */
+    @Override public String gpsKick(int level) {
+        StringBuilder r = new StringBuilder();
+        r.append(String.valueOf(sh("cmd location providers send-extra-command gps force_time_injection")).trim()).append(" | ");
+        r.append(String.valueOf(sh("cmd location providers send-extra-command gps force_xtra_injection")).trim());
+        if (level >= 2) {
+            sh("cmd location set-location-enabled false");
+            try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+            sh("cmd location set-location-enabled true");
+            r.append(" | location switched off and on");
+        }
+        return r.toString();
+    }
+
     /** Maps stops at every intermediate stop and waits for a tap on "Continue": find that button and tap it. */
     @Override public String tapText(int displayId, String words) {
         try {
