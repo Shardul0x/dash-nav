@@ -338,8 +338,15 @@ public class DashService extends Service {
                 if (perf[3] == 24) { Log.i(TAG, String.format(Locale.US, "perf ms/frame: acquire %.1f lock %.1f draw+post %.1f · target %d fps", perf[0] / 24e6, perf[1] / 24e6, perf[2] / 24e6, fps)); perf[0] = perf[1] = perf[2] = perf[3] = 0; }
                 boolean lostNow = lastFix > 0 && t0 - lastFix > 8_000;            // the phone has had no GPS fix for 8 s
                 if (lostNow != gpsLost) {
-                    gpsLost = lostNow;
+                    gpsLost = lostNow; kickStage = 0;
+                    if (lostNow) { gpsLostAt = t0; lastBuzz = t0; buzz(); }
                     RideLog.add(lostNow ? "gps: no fix for 8 s (phone screen " + screenLabel() + ", " + gpsInfo() + ")" : "gps: fix back (" + gpsInfo() + ")");
+                }
+                if (gpsLost) {
+                    long dur = t0 - gpsLostAt;
+                    if (kickStage == 0 && dur > 45_000) { kickStage = 1; kickGps(1); }          // 45 s without GPS: refresh and restart our request
+                    else if (kickStage == 1 && dur > 120_000) { kickStage = 2; kickGps(2); }    // 2 min: switch location off and on
+                    if (t0 - lastBuzz > 60_000) { lastBuzz = t0; buzz(); }                      // keep telling the rider, phone in the pocket
                 }
                 if (t0 - lastStat > 30_000) { lastStat = t0; RideLog.add(String.format(Locale.US, "stats: %d fps \u00b7 feed %d ms \u00b7 battery %.0f C \u00b7 %s \u00b7 %s \u00b7 phone screen %s", fps, feedMs, batteryTemp(), detail, gpsInfo(), screenLabel())); }
                 if (MainActivity.visible && t0 - lastSnap > 3_000) { snapshot(frame, overlay, nav); lastSnap = t0; }
@@ -1165,6 +1172,27 @@ public class DashService extends Service {
 
     private android.location.LocationListener gps;
     private android.location.GnssStatus.Callback gnss;
+    private volatile long gpsLostAt, lastBuzz; private volatile int kickStage;
+
+    /** Three short pulses: GPS is lost (works with the phone in a pocket). */
+    private void buzz() {
+        try { getSystemService(VibratorManager.class).getDefaultVibrator().vibrate(VibrationEffect.createWaveform(new long[]{0, 250, 150, 250, 150, 250}, -1)); }
+        catch (Exception ignored) {}
+    }
+
+    /** GPS stays silent: restart our own request and ask the helper to refresh the chip's data (level 2: switch location off and on). */
+    private void kickGps(final int level) {
+        new Thread(() -> {
+            try {
+                android.location.LocationManager lm = getSystemService(android.location.LocationManager.class);
+                if (gps != null) { lm.removeUpdates(gps); lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000, 0, gps, Looper.getMainLooper()); }
+                IDashHelper hp = helper;
+                String r = hp == null ? "no helper" : hp.gpsKick(level);
+                RideLog.add("gps recovery step " + level + ": " + r);
+            } catch (Exception e) { RideLog.add("gps recovery step " + level + " failed: " + e); }
+        }, "dash-gps-kick").start();
+    }
+
     private volatile float lastAccuracy = -1; private volatile int satsUsed, satsSeen; private volatile boolean gpsLost;
     /** What the phone's screen is really doing, for the log. */
     private String screenLabel() {
